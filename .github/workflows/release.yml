@@ -1,0 +1,41 @@
+# Releases clasp-connect. npm trusts exactly this workflow, in this repository,
+# running in the `release` environment (npm "trusted publishing", no tokens).
+#
+# It STAGES the version: nothing reaches `npm install` until the maintainer
+# approves it on npmjs.com with their passkey (npm "staged publishing").
+# A release starts when Clasp's `scripts/mirror-sdk.sh --tag vX.Y.Z` pushes a tag.
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  stage:
+    runs-on: ubuntu-latest
+    environment: release
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+          registry-url: "https://registry.npmjs.org"
+      # Staged publishing needs npm 11.15 or later; pin the exact CLI that stages.
+      - run: npm install -g npm@12.2.3
+      - name: The tag names this version
+        run: |
+          version="$(node -p "require('./package.json').version")"
+          if [ "v$version" != "$GITHUB_REF_NAME" ]; then
+            echo "Tag $GITHUB_REF_NAME does not match package.json version $version." >&2
+            exit 1
+          fi
+      - run: npm ci --ignore-scripts
+      - run: npm test
+      - run: npm run build
+      - run: npm run check:package
+      # Provenance is attached automatically for a public repository.
+      - run: npm stage publish

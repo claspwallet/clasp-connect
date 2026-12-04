@@ -12,8 +12,7 @@ Two faces, one package, zero runtime dependencies:
 - **`clasp-connect/wagmi`** — a [wagmi](https://wagmi.sh) v2 or v3 connector for
   XRPL EVM dapps (plus `clasp-connect/rainbowkit` for RainbowKit).
 
-This README describes 0.5.0. What changed in each release is in
-[CHANGELOG.md](./CHANGELOG.md).
+What changed in each release is in [CHANGELOG.md](./CHANGELOG.md).
 
 ## Install
 

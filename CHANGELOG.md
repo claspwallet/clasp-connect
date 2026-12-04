@@ -3,7 +3,18 @@
 What changed in each release of `clasp-connect`. Dates are when the version
 reached npm. The newest release is first.
 
-## 0.5.0 — unreleased
+## 0.5.1 — 2026-12-04
+
+### Changed
+
+- Releases are built and published from this repository's GitHub Actions with
+  npm trusted publishing: every version from 0.5.1 on carries a provenance
+  statement linking it to the exact commit and workflow that built it. Nothing
+  in the package's code changed.
+- `npm run build` starts from an empty `dist/`, so a file removed from the source
+  can never ship again from an old build.
+
+## 0.5.0 — 2026-12-04
 
 ### Added
 

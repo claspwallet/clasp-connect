@@ -1,6 +1,6 @@
 {
   "name": "clasp-connect",
-  "version": "0.5.0",
+  "version": "0.5.1",
   "description": "Dapp SDK for the Clasp wallet: sign in, sign and send on the XRP Ledger, Xahau and XRPL EVM, plus a wagmi connector. Zero runtime dependencies.",
   "type": "module",
   "license": "MIT",
@@ -60,17 +60,20 @@
     }
   },
   "devDependencies": {
+    "@arethetypeswrong/cli": "0.18.5",
     "@rainbow-me/rainbowkit": "^2.2.11",
     "@wagmi/core": "^2.22.1",
+    "publint": "0.3.25",
     "ripple-binary-codec": "^2.11.0",
     "typescript": "^5.9.3",
     "viem": "^2.55.10",
     "vitest": "^4.1.10"
   },
   "scripts": {
-    "build": "tsc -p tsconfig.json",
+    "build": "node -e \"require('node:fs').rmSync('dist',{recursive:true,force:true})\" && tsc -p tsconfig.json",
     "test": "vitest run",
-    "prepublishOnly": "tsc -p tsconfig.json"
+    "check:package": "publint --strict && attw --pack . --ignore-rules cjs-resolves-to-esm",
+    "prepublishOnly": "npm run build"
   },
   "publishConfig": {
     "access": "public"
