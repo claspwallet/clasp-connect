@@ -1,0 +1,29 @@
+{
+  "name": "clasp-connect-example-react",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "predev": "node ../build-sdk.mjs",
+    "dev": "vite",
+    "prebuild": "node ../build-sdk.mjs",
+    "build": "vite build",
+    "preview": "vite preview",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@tanstack/react-query": "^5.101.4",
+    "clasp-connect": "file:../..",
+    "react": "^19.2.0",
+    "react-dom": "^19.2.0",
+    "viem": "^2.55.10",
+    "wagmi": "^3.0.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "@types/react": "^19.2.0",
+    "@types/react-dom": "^19.2.0",
+    "@vitejs/plugin-react": "^6.0.0",
+    "typescript": "^5.9.3",
+    "vite": "^8.0.0"
+  }
+}

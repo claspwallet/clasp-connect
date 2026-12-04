@@ -4,15 +4,19 @@
     "module": "NodeNext",
     "moduleResolution": "NodeNext",
     "lib": ["ES2022", "DOM"],
+    "jsx": "react-jsx",
     "strict": true,
     "declaration": true,
     "outDir": "dist",
-    "skipLibCheck": true
+    "skipLibCheck": true,
+    "types": []
   },
   "include": [
     "src/index.ts",
     "src/protocol.ts",
     "src/wagmi.ts",
-    "src/rainbowkit.ts"
+    "src/rainbowkit.ts",
+    "src/server.ts",
+    "src/react.tsx"
   ]
 }

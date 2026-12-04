@@ -1,7 +1,7 @@
 {
   "name": "clasp-connect",
-  "version": "0.5.1",
-  "description": "Dapp SDK for the Clasp wallet: sign in, sign and send on the XRP Ledger, Xahau and XRPL EVM, plus a wagmi connector. Zero runtime dependencies.",
+  "version": "0.6.0",
+  "description": "Dapp SDK for the Clasp wallet: sign in, sign and send on the XRP Ledger, Xahau and XRPL EVM, a server-side sign-in check, a React button, and a wagmi connector. Zero runtime dependencies.",
   "type": "module",
   "license": "MIT",
   "repository": {
@@ -19,6 +19,15 @@
       "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
     },
+    "./server": {
+      "types": "./dist/server.d.ts",
+      "default": "./dist/server.js"
+    },
+    "./react": {
+      "types": "./dist/react.d.ts",
+      "default": "./dist/react.js"
+    },
+    "./react/styles.css": "./dist/react.css",
     "./wagmi": {
       "types": "./dist/wagmi.d.ts",
       "default": "./dist/wagmi.js"
@@ -31,6 +40,12 @@
   },
   "typesVersions": {
     "*": {
+      "server": [
+        "dist/server.d.ts"
+      ],
+      "react": [
+        "dist/react.d.ts"
+      ],
       "wagmi": [
         "dist/wagmi.d.ts"
       ],
@@ -43,16 +58,22 @@
     "dist",
     "CHANGELOG.md"
   ],
-  "sideEffects": false,
+  "sideEffects": [
+    "**/*.css"
+  ],
   "engines": {
     "node": ">=20.19"
   },
   "peerDependencies": {
     "@wagmi/core": "^2.9.0 || ^3.0.0",
+    "react": ">=18",
     "viem": "2.x"
   },
   "peerDependenciesMeta": {
     "@wagmi/core": {
+      "optional": true
+    },
+    "react": {
       "optional": true
     },
     "viem": {
@@ -62,17 +83,28 @@
   "devDependencies": {
     "@arethetypeswrong/cli": "0.18.5",
     "@rainbow-me/rainbowkit": "^2.2.11",
+    "@tanstack/react-query": "^5.101.4",
+    "@testing-library/dom": "^10.4.2",
+    "@testing-library/jest-dom": "^6.9.1",
+    "@testing-library/react": "^16.3.3",
+    "@types/react": "^19.2.17",
+    "@types/react-dom": "^19.2.3",
     "@wagmi/core": "^2.22.1",
+    "jsdom": "^29.1.1",
     "publint": "0.3.25",
+    "react": "^19.2.8",
+    "react-dom": "^19.2.8",
     "ripple-binary-codec": "^2.11.0",
+    "ripple-keypairs": "^3.0.0",
     "typescript": "^5.9.3",
     "viem": "^2.55.10",
-    "vitest": "^4.1.10"
+    "vitest": "^4.1.10",
+    "wagmi": "^2.19.5"
   },
   "scripts": {
-    "build": "node -e \"require('node:fs').rmSync('dist',{recursive:true,force:true})\" && tsc -p tsconfig.json",
+    "build": "node -e \"require('node:fs').rmSync('dist',{recursive:true,force:true})\" && tsc -p tsconfig.json && node -e \"require('node:fs').copyFileSync('src/react.css','dist/react.css')\"",
     "test": "vitest run",
-    "check:package": "publint --strict && attw --pack . --ignore-rules cjs-resolves-to-esm",
+    "check:package": "publint --strict && attw --pack . --ignore-rules cjs-resolves-to-esm --exclude-entrypoints ./react/styles.css",
     "prepublishOnly": "npm run build"
   },
   "publishConfig": {
@@ -84,6 +116,8 @@
     "xahau",
     "wallet",
     "passkey",
+    "sign-in",
+    "react",
     "wagmi",
     "connector",
     "rainbowkit"

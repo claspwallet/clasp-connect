@@ -26,3 +26,25 @@ jobs:
       - run: npm test
       - run: npm run build
       - run: npm run check:package
+
+  # The runnable examples (examples/) are what a new integrator copies first, so they are built
+  # here, from a clean checkout, against the package as it is in this commit.
+  examples:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+      - run: npm ci --ignore-scripts
+      - run: npm run build
+      - name: The HTML example is one sound page
+        run: npx vitest run src/examples.test.ts
+      - name: Both examples' code compiles against the built package
+        run: npx vitest run src/docs-compile.test.ts
+      - name: The React example installs, builds and type-checks
+        working-directory: examples/vite-react
+        run: |
+          npm install
+          npm run build
+          npm run typecheck

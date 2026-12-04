@@ -3,6 +3,65 @@
 What changed in each release of `clasp-connect`. Dates are when the version
 reached npm. The newest release is first.
 
+## 0.6.0 — 2026-12-04
+### Added
+
+- **`clasp-connect/server`: check a sign-in on your server.**
+  `verifySignIn(result, { origin, challenge })` takes what `connect({ challenge })`
+  returned and gives back `{ address, publicKey }`, or throws a `SignInError`
+  (`malformed`, `origin_mismatch`, `bad_signature` or `address_mismatch`). It
+  rebuilds the signed text itself from your origin and the challenge you issued,
+  checks the ed25519 signature, and checks that the key is the address the page
+  named. `origin` may be a list, so the apex and `www` both work. It has no
+  dependencies and runs on Node 20.19 and newer (Node 20 prints one
+  "experimental" warning for its Ed25519) and on Deno. What it proves is
+  who signed in to your site: `network`, `ledger` and `evm` are not covered by the
+  proof, so don't trust them from the page.
+- **`clasp-connect/react`: a provider, a hook and a button.** `<ClaspProvider>`
+  and `useClasp()` give you `address`, `status`, `error`, `connect`, `signIn`,
+  `signAndSubmit`, `sign` and `disconnect`; `<ClaspButton />` is "Sign in with
+  Clasp", with the Clasp mark and a connected state. Import
+  `clasp-connect/react/styles.css` once. The address is remembered on your site
+  (`clasp-connect.v1.xrpl`) and restored without opening a window; a key or a
+  proof is never stored. It works with React 18 and 19 (an optional peer) and on
+  the server, and sets no inline styles, so a strict Content-Security-Policy is
+  fine.
+- **`new ClaspConnect({ network })`** sets the network that `connect`,
+  `signAndSubmit` and `sign` use when a call names none. A call's own `network`
+  wins. Leave it out and nothing changes: a call that names no network gets the
+  wallet's default, which is mainnet.
+- The `IouAmount` type is exported.
+- **Runnable examples in `examples/`**: one HTML file with no build step, and a
+  Vite and React project that signs in on the XRP Ledger and Xahau (with a
+  server-checked proof) and connects wagmi on XRPL EVM testnet. Both are
+  type-checked against the built package with the README's samples.
+
+### Changed
+
+- **A request for Xahau whose answer doesn't echo `ledger: "xahau"` is rejected**
+  by the SDK itself (`unsupported_tx`: "This Clasp doesn't speak Xahau yet, so
+  nothing was signed for Xahau."), on `connect`, `signAndSubmit` and `sign`. Sites
+  no longer need to check the echo.
+- **A page that cuts itself off from the Clasp window is told so.** If the page
+  is served with `Cross-Origin-Opener-Policy: same-origin`, the browser reports
+  the window closed, and the SDK used to call that `user_rejected` (which wagmi
+  shows as "User rejected the request"). Now, when the window closes or stays
+  silent for 20 seconds before it ever says ready, the SDK reads the page's own
+  headers (one `HEAD` of the document the page was loaded from, without its query
+  string), and if COOP is the cause the call rejects `timeout` with a message that
+  names the header. Otherwise it behaves as before. A page whose headers can't be
+  read (a Content-Security-Policy, a server that refuses `HEAD`) keeps the old
+  answer.
+- `popup_blocked` says the call must come straight from a click, with nothing
+  awaited before it, when the browser reports there was no click.
+- **The README starts from "what are you building".** One table (the XRP Ledger
+  and Xahau, React, XRPL EVM with wagmi, any XRPL wallet through BYOW, your
+  server) and its first line of code, then a section for each, with the parts
+  that bite (COOP, the click, `network`, test funds) beside the code. The wagmi
+  install line is now one that works in an empty project:
+  `npm i clasp-connect wagmi viem @tanstack/react-query`, with a `WagmiProvider`
+  and the test chain listed first.
+
 ## 0.5.1 — 2026-12-04
 
 ### Changed

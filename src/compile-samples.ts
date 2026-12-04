@@ -3,11 +3,15 @@
  * this is never built, and `files` ships only `dist`): type-check TypeScript samples the way
  * an integrator would, against the package's own DECLARATIONS rather than its source.
  *
- * `declarationsOfPackage` compiles the four entry points the way `npm run build` does and
+ * `declarationsOfPackage` compiles the entry points the way `npm run build` does and
  * keeps the `.d.ts` output in memory. `checkSamples` then compiles each sample as a module in
- * its own file, with `clasp-connect`, `clasp-connect/wagmi` and `clasp-connect/rainbowkit`
- * resolving to those declarations and everything else (`@wagmi/core`, `viem`,
- * `@rainbow-me/rainbowkit`) to the real packages. It is offline, and writes nothing to disk.
+ * its own file, with every `clasp-connect` entry point (the list below) resolving to those
+ * declarations and everything else (`@wagmi/core`, `viem`, `@rainbow-me/rainbowkit`, `react`) to
+ * the real packages. A sample that uses JSX says so (`jsx: true`) and is compiled as a `.tsx`
+ * file. A sample may also carry a `path`, so that a project's files (an example's `src/`) keep the
+ * relative imports between them, and a plain-JavaScript sample (`js: true`, the one script in the
+ * HTML example) is checked as JavaScript with the types the declarations give it. It is offline,
+ * and writes nothing to disk.
  *
  * Why it exists: 0.4.0 shipped a README whose RainbowKit sample did not compile under
  * `strict` and a /developers sample that did not type-check, and nothing noticed, because
@@ -23,20 +27,11 @@ const VIRTUAL = join(SDK_DIR, "__virtual__");
 const VIRTUAL_DIST = join(VIRTUAL, "dist");
 const VIRTUAL_SAMPLES = join(VIRTUAL, "samples");
 
-/**
- * `wagmi` is a dependency of the repo that holds these tests but not of the package, and not
- * of the public mirror of it. Its `createConfig` is `@wagmi/core`'s, and its `http` is viem's,
- * so the README's config sample is checked against the real ones through this shim.
- */
-const WAGMI_SHIM = `declare module "wagmi" {
-  export { createConfig } from "@wagmi/core";
-  export { http } from "viem";
-}
-`;
-
 /** The package's entry points, as `exports` in package.json names them. */
 const ENTRY_POINTS: Record<string, string> = {
   "clasp-connect": "index.d.ts",
+  "clasp-connect/server": "server.d.ts",
+  "clasp-connect/react": "react.d.ts",
   "clasp-connect/wagmi": "wagmi.d.ts",
   "clasp-connect/rainbowkit": "rainbowkit.d.ts",
 };
@@ -46,6 +41,24 @@ export type Sample = {
   code: string;
   /** Declarations for what the sample's own prose says is "yours" (a function it calls but never defines). */
   prelude?: string;
+  /**
+   * The sample contains JSX, so it is compiled as a `.tsx` file. A plain `.ts` sample stays `.ts`:
+   * in a `.tsx` file `<T>x` assertions and `<T>(x) => x` generic arrows mean something else.
+   */
+  jsx?: boolean;
+  /**
+   * Where the sample lives, relative to the samples' own folder. Give it to files that import one
+   * another (`./App`), so the relative paths between them mean what they mean on disk. The
+   * extension decides `.ts` or `.tsx`.
+   */
+  path?: string;
+  /**
+   * Plain JavaScript (a `<script type="module">`), checked as JavaScript. Looser than the
+   * TypeScript samples on purpose: no `strict`, since a browser script has no annotations to
+   * satisfy it. Wrong method names, wrong options and wrong result fields still fail, because they
+   * come from the package's declarations.
+   */
+  js?: boolean;
 };
 export type SampleProblem = { sample: string; line: number; message: string };
 
@@ -126,18 +139,34 @@ function overlayHost(options: ts.CompilerOptions, virtual: Map<string, string>):
 /**
  * Compile each sample as its own module under `strict`, and return what the compiler says
  * about it. An empty list means every sample compiles. `declarations` can be passed in to
- * share one emit between calls.
+ * share one emit between calls. Plain-JavaScript samples (`js: true`) are compiled apart, as
+ * JavaScript, so the looser rules they need never reach the TypeScript ones.
  */
 export function checkSamples(
   samples: readonly Sample[],
   declarations: Map<string, string> = declarationsOfPackage(),
 ): SampleProblem[] {
+  const typed = samples.filter((s) => !s.js);
+  const plain = samples.filter((s) => s.js);
+  return [
+    ...(typed.length > 0 ? compileSamples(typed, declarations, { strict: true }) : []),
+    ...(plain.length > 0
+      ? compileSamples(plain, declarations, { strict: false, allowJs: true, checkJs: true })
+      : []),
+  ];
+}
+
+function compileSamples(
+  samples: readonly Sample[],
+  declarations: Map<string, string>,
+  extra: ts.CompilerOptions,
+): SampleProblem[] {
   const virtual = new Map<string, string>(declarations);
-  virtual.set(join(VIRTUAL, "shims.d.ts"), WAGMI_SHIM);
   const files = new Map<string, { sample: Sample; preludeLines: number }>();
   samples.forEach((sample, i) => {
     const prelude = sample.prelude ? `${sample.prelude}\n` : "";
-    const file = join(VIRTUAL_SAMPLES, `sample-${i}.ts`);
+    const ext = sample.js ? "js" : sample.jsx ? "tsx" : "ts";
+    const file = join(VIRTUAL_SAMPLES, sample.path ?? `sample-${i}.${ext}`);
     virtual.set(file, prelude + sample.code);
     files.set(file, { sample, preludeLines: prelude === "" ? 0 : prelude.split("\n").length - 1 });
   });
@@ -146,17 +175,14 @@ export function checkSamples(
     target: ts.ScriptTarget.ES2022,
     module: ts.ModuleKind.ESNext,
     moduleResolution: ts.ModuleResolutionKind.Bundler,
-    lib: ["lib.es2022.d.ts", "lib.dom.d.ts"],
-    strict: true,
+    jsx: ts.JsxEmit.ReactJSX,
+    lib: ["lib.es2022.d.ts", "lib.dom.d.ts", "lib.dom.iterable.d.ts"],
     noEmit: true,
     skipLibCheck: true,
     types: [],
+    ...extra,
   };
-  const program = ts.createProgram(
-    [...files.keys(), join(VIRTUAL, "shims.d.ts")],
-    options,
-    overlayHost(options, virtual),
-  );
+  const program = ts.createProgram([...files.keys()], options, overlayHost(options, virtual));
 
   const problems: SampleProblem[] = [];
   for (const [file, { sample, preludeLines }] of files) {

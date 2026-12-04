@@ -117,6 +117,13 @@ describe("interactive connect", () => {
     expect(storage!.map.get(KEY)).toEqual({ address: FIXTURE, chainId: 1449000 });
   });
 
+  it("a page cut off by its own COOP is -32002 with the SDK's words, never 4001 (viem would turn that into \"User rejected the request\")", async () => {
+    const words = "This page sends Cross-Origin-Opener-Policy: same-origin, which cuts it off from the Clasp window it opens.";
+    h.evmConnect.mockRejectedValue(new ClaspError("timeout", words));
+    const { connector } = unit();
+    await expect(connector.connect({})).rejects.toMatchObject({ code: -32002, message: words });
+  });
+
   it("rejects a malformed wallet response as -32603", async () => {
     h.evmConnect.mockResolvedValue({ address: FIXTURE, chainId: 1, network: "testnet" });
     const { connector } = unit();

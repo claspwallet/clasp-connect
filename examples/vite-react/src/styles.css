@@ -1,0 +1,136 @@
+:root {
+  color-scheme: light dark;
+  --bg: #fbfaf8;
+  --ink: #1b1a19;
+  --dim: #6a6660;
+  --line: #dcd8d1;
+  --panel: #ffffff;
+  --accent: #1b1a19;
+  --on-accent: #fbfaf8;
+  --bad: #b3261e;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #141312;
+    --ink: #f1eee9;
+    --dim: #a29d95;
+    --line: #34312d;
+    --panel: #1c1b19;
+    --accent: #f1eee9;
+    --on-accent: #141312;
+    --bad: #f2a29c;
+  }
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--ink);
+  font: 16px/1.55 system-ui, -apple-system, "Segoe UI", sans-serif;
+}
+
+main {
+  max-width: 38rem;
+  margin: 0 auto;
+  padding: 2.5rem 1.25rem 4rem;
+}
+
+h1 {
+  margin: 0 0 0.5rem;
+  font-size: 1.6rem;
+  line-height: 1.2;
+}
+
+h2 {
+  margin: 2.25rem 0 0.25rem;
+  font-size: 1.05rem;
+}
+
+p {
+  margin: 0.5rem 0;
+}
+
+code {
+  font: 0.88em ui-monospace, SFMono-Regular, Menlo, monospace;
+  overflow-wrap: anywhere;
+}
+
+a {
+  color: inherit;
+}
+
+.dim {
+  color: var(--dim);
+}
+
+.problem {
+  color: var(--bad);
+}
+
+.wrap {
+  overflow-wrap: anywhere;
+}
+
+.row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.6rem;
+  margin: 0.8rem 0;
+}
+
+button:not(.clasp-btn) {
+  min-height: 2.75rem;
+  padding: 0.55rem 1rem;
+  border: 1px solid var(--line);
+  border-radius: 0.5rem;
+  background: var(--panel);
+  color: var(--ink);
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+button:not(.clasp-btn):hover:not(:disabled) {
+  border-color: var(--dim);
+}
+
+button:not(.clasp-btn):disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+button.primary:not(.clasp-btn) {
+  background: var(--accent);
+  color: var(--on-accent);
+  border-color: var(--accent);
+}
+
+button:not(.clasp-btn):focus-visible {
+  outline: 2px solid var(--ink);
+  outline-offset: 2px;
+}
+
+.seg {
+  display: inline-flex;
+  margin: 0.6rem 0 0;
+  border: 1px solid var(--line);
+  border-radius: 0.5rem;
+  overflow: hidden;
+}
+
+.seg button {
+  min-height: 2.5rem;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+}
+
+.seg button[aria-pressed="true"] {
+  background: var(--accent);
+  color: var(--on-accent);
+}

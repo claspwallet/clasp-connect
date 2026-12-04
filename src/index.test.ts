@@ -9,8 +9,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   ClaspConnect,
   ClaspError,
+  type ClaspConnectOptions,
   type ClaspLedger,
   type ClaspNetwork,
+  type IouAmount,
   type SignAndSubmitParams,
   type SignParams,
 } from "./index";
@@ -656,6 +658,429 @@ describe("the params types", () => {
       void clasp.signAndSubmit({ ledger, tx });
       // @ts-expect-error ledger is "xrpl" or "xahau"
       void clasp.signAndSubmit({ ledger: "evm", network, tx });
+    }
+    expect(typeChecks).toBeTypeOf("function");
+  });
+});
+
+/* ---------- 0.6: the default network, the Xahau echo, the COOP diagnosis ---------- */
+
+/** Ask, answer ready, and hand back the params the window was sent. */
+async function sentParams(ask: (sdk: ClaspConnect) => Promise<unknown>, sdk = new ClaspConnect({ walletUrl: WALLET })) {
+  const popup = makeFakePopup();
+  fakeWin.open.mockReturnValueOnce(popup);
+  const p = ask(sdk).catch(() => {});
+  dispatch({ origin: WALLET, source: popup, data: READY });
+  const [envelope] = popup.postMessage.mock.calls[0] as [{ id: string; params: unknown }, string];
+  dispatch({ origin: WALLET, source: popup, data: { clasp: "response", v: 1, id: envelope.id, ok: true, result: {} } });
+  await p;
+  return envelope.params;
+}
+
+describe("new ClaspConnect({ network })", () => {
+  const tx = { TransactionType: "Payment", Destination: "rDest", Amount: "1" };
+
+  it("is the network a call uses when it names none, on connect, signAndSubmit and sign", async () => {
+    const sdk = new ClaspConnect({ walletUrl: WALLET, network: "testnet" });
+    expect(await sentParams((s) => s.connect(), sdk)).toEqual({ network: "testnet" });
+    expect(await sentParams((s) => s.connect({ challenge: "abc" }), sdk)).toEqual({ challenge: "abc", network: "testnet" });
+    expect(await sentParams((s) => s.signAndSubmit({ tx }), sdk)).toEqual({ tx, network: "testnet" });
+    expect(await sentParams((s) => s.sign({ address: "rAddr", tx }), sdk)).toEqual({ address: "rAddr", tx, network: "testnet" });
+  });
+
+  it("loses to a call's own network", async () => {
+    const sdk = new ClaspConnect({ walletUrl: WALLET, network: "testnet" });
+    expect(await sentParams((s) => s.connect({ network: "mainnet" }), sdk)).toEqual({ network: "mainnet" });
+    expect(await sentParams((s) => s.signAndSubmit({ network: "mainnet", tx }), sdk)).toEqual({ network: "mainnet", tx });
+  });
+
+  it("changes nothing when it is left out: a call that names no network sends none, so the wallet's default (mainnet) applies", async () => {
+    expect(await sentParams((s) => s.connect())).toEqual({});
+    expect(await sentParams((s) => s.signAndSubmit({ tx }))).toEqual({ tx });
+  });
+
+  it("does not touch the caller's object", async () => {
+    const sdk = new ClaspConnect({ walletUrl: WALLET, network: "testnet" });
+    const params = { tx };
+    await sentParams((s) => s.signAndSubmit(params), sdk);
+    expect(params).toEqual({ tx });
+    expect(params).not.toHaveProperty("network");
+  });
+
+  it("does not reach the EVM methods, which name their own network", async () => {
+    const sdk = new ClaspConnect({ walletUrl: WALLET, network: "testnet" });
+    expect(await sentParams((s) => s.evmConnect(), sdk)).toEqual({});
+    expect(await sentParams((s) => s.evmPersonalSign({ messageHex: "0x00" }), sdk)).toEqual({ messageHex: "0x00" });
+  });
+
+  it("is what the Xahau pin sees: a Xahau call needs no network of its own, and its NetworkID follows the default", async () => {
+    const sdk = new ClaspConnect({ walletUrl: WALLET, network: "testnet" });
+    // The types make a TypeScript caller name the network on a Xahau signing call; a JavaScript caller, or a cast, need not.
+    const params = { ledger: "xahau", tx } as unknown as Parameters<typeof sdk.sign>[0];
+    expect(await sentParams((s) => s.signAndSubmit(params), sdk)).toEqual({
+      ledger: "xahau",
+      network: "testnet",
+      tx: { ...tx, NetworkID: 21338 },
+    });
+    const mainnet = new ClaspConnect({ walletUrl: WALLET, network: "mainnet" });
+    expect(await sentParams((s) => s.sign(params), mainnet)).toEqual({
+      ledger: "xahau",
+      network: "mainnet",
+      tx: { ...tx, NetworkID: 21337 },
+    });
+    // A NetworkID that is not the network's own is still refused, in the page, before a window opens.
+    const opened = fakeWin.open.mock.calls.length;
+    await expect(sdk.signAndSubmit({ ledger: "xahau", network: "testnet", tx: { ...tx, NetworkID: 21337 } })).rejects.toMatchObject({ code: "unsupported_tx" });
+    expect(fakeWin.open).toHaveBeenCalledTimes(opened);
+  });
+
+  it("is not a way round a missing network when there is no default", async () => {
+    const sdk = new ClaspConnect({ walletUrl: WALLET });
+    const params = { ledger: "xahau", tx } as unknown as Parameters<typeof sdk.sign>[0];
+    await expect(sdk.signAndSubmit(params)).rejects.toMatchObject({ code: "bad_request", message: expect.stringContaining("must name its network") });
+    expect(fakeWin.open).not.toHaveBeenCalled();
+  });
+
+  it("refuses a network that is neither, when the client is built", () => {
+    for (const bad of ["main", "Testnet", "", 1, null]) {
+      expect(() => new ClaspConnect({ network: bad as unknown as ClaspNetwork }), String(bad)).toThrow(
+        expect.objectContaining({ name: "ClaspError", code: "bad_request" }),
+      );
+    }
+  });
+
+  it("can be set where there is no window: building the client on the server must not throw", () => {
+    vi.unstubAllGlobals();
+    expect(() => new ClaspConnect({ network: "testnet" })).not.toThrow();
+  });
+});
+
+describe("the Xahau echo", () => {
+  const tx = { TransactionType: "Payment", Destination: "rDest", Amount: "1" };
+  const ask = async (call: (sdk: ClaspConnect) => Promise<unknown>, result: unknown) => {
+    const sdk = new ClaspConnect({ walletUrl: WALLET });
+    const popup = makeFakePopup();
+    fakeWin.open.mockReturnValueOnce(popup);
+    const p = call(sdk);
+    dispatch({ origin: WALLET, source: popup, data: READY });
+    const [envelope] = popup.postMessage.mock.calls[0] as [{ id: string }, string];
+    dispatch({ origin: WALLET, source: popup, data: { clasp: "response", v: 1, id: envelope.id, ok: true, result } });
+    return { sdk, outcome: await p.then((r) => ({ ok: true as const, r }), (e: unknown) => ({ ok: false as const, e: e as ClaspError })) };
+  };
+  const calls: [string, (sdk: ClaspConnect) => Promise<unknown>][] = [
+    ["connect", (sdk) => sdk.connect({ network: "testnet", ledger: "xahau" })],
+    ["signAndSubmit", (sdk) => sdk.signAndSubmit({ network: "testnet", ledger: "xahau", tx })],
+    ["sign", (sdk) => sdk.sign({ network: "testnet", ledger: "xahau", tx })],
+  ];
+
+  it.each(calls)("%s: an answer with no ledger echo is rejected, in plain words, as unsupported_tx", async (_name, call) => {
+    const { outcome } = await ask(call, { address: "rAddr", hash: "A".repeat(64), tx_blob: "12" });
+    expect(outcome.ok).toBe(false);
+    if (outcome.ok) return;
+    expect(outcome.e).toBeInstanceOf(ClaspError);
+    expect(outcome.e).toMatchObject({ code: "unsupported_tx", message: "This Clasp doesn't speak Xahau yet, so nothing was signed for Xahau." });
+  });
+
+  it.each(calls)("%s: an answer that echoes the wrong ledger, or a non-object, is rejected too", async (_name, call) => {
+    expect((await ask(call, { ledger: "xrpl" })).outcome.ok).toBe(false);
+    expect((await ask(call, "xahau")).outcome.ok).toBe(false);
+    expect((await ask(call, null)).outcome.ok).toBe(false);
+  });
+
+  it.each(calls)("%s: an answer that echoes Xahau goes through, untouched", async (_name, call) => {
+    const result = { address: "rAddr", publicKey: "ED00", network: "testnet", ledger: "xahau", hash: "A".repeat(64), tx_blob: "12" };
+    const { outcome } = await ask(call, result);
+    expect(outcome).toEqual({ ok: true, r: result });
+  });
+
+  it("leaves the instance free after it rejects", async () => {
+    const { sdk } = await ask(calls[0][1], { address: "rAddr" });
+    fakeWin.open.mockReturnValueOnce(null);
+    await expect(sdk.connect()).rejects.toMatchObject({ code: "popup_blocked" });
+  });
+
+  it("asks nothing of a request that did not ask for Xahau: no ledger, or the XRP Ledger, needs no echo", async () => {
+    expect((await ask((sdk) => sdk.connect({ network: "testnet" }), { address: "rAddr" })).outcome.ok).toBe(true);
+    expect((await ask((sdk) => sdk.connect({ ledger: "xrpl" }), { address: "rAddr" })).outcome.ok).toBe(true);
+    expect((await ask((sdk) => sdk.signAndSubmit({ tx }), { hash: "A".repeat(64) })).outcome.ok).toBe(true);
+    expect((await ask((sdk) => sdk.sign({ ledger: "xrpl", tx }), { tx_blob: "12" })).outcome.ok).toBe(true);
+  });
+
+  it("leaves a failure the wallet sent as it was", async () => {
+    const sdk = new ClaspConnect({ walletUrl: WALLET });
+    const popup = makeFakePopup();
+    fakeWin.open.mockReturnValueOnce(popup);
+    const p = sdk.signAndSubmit({ network: "testnet", ledger: "xahau", tx });
+    dispatch({ origin: WALLET, source: popup, data: READY });
+    const [envelope] = popup.postMessage.mock.calls[0] as [{ id: string }, string];
+    dispatch({ origin: WALLET, source: popup, data: { clasp: "response", v: 1, id: envelope.id, ok: false, error: { code: "user_rejected", message: "No." } } });
+    await expect(p).rejects.toMatchObject({ code: "user_rejected", message: "No." });
+  });
+});
+
+describe("a window that never says ready: this page's own COOP", () => {
+  const HREF = "https://dapp.test/checkout";
+  const headers = (coop: string | null) => ({ headers: new Headers(coop === null ? {} : { "Cross-Origin-Opener-Policy": coop }) });
+  let fetchMock: ReturnType<typeof vi.fn>;
+
+  /** A client, a window that never answers, and a page that answers `fetch` with this header. */
+  function setup(coop: string | null | "fail", timeoutMs?: number) {
+    vi.useFakeTimers();
+    (fakeWin as unknown as { location: { href: string } }).location = { href: HREF };
+    fetchMock = vi.fn(async () => {
+      if (coop === "fail") throw new TypeError("blocked by the page's CSP");
+      return headers(coop);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    const sdk = new ClaspConnect({ walletUrl: WALLET, ...(timeoutMs !== undefined && { timeoutMs }) });
+    const popup = makeFakePopup();
+    fakeWin.open.mockReturnValueOnce(popup);
+    const outcome = sdk.connect().then(
+      () => ({ ok: true as const }),
+      (e: unknown) => ({ ok: false as const, e: e as ClaspError }),
+    );
+    return { sdk, popup, outcome };
+  }
+
+  it("a window that reads closed before it ever answered is the page's COOP when the page sends same-origin: timeout, not user_rejected", async () => {
+    const { popup, outcome } = setup("same-origin");
+    popup.closed = true;
+    await vi.advanceTimersByTimeAsync(300);
+    const result = await outcome;
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.e).toBeInstanceOf(ClaspError);
+    expect(result.e.code).toBe("timeout");
+    expect(result.e.message).toContain("Cross-Origin-Opener-Policy: same-origin");
+    expect(result.e.message).toContain("same-origin-allow-popups");
+    // It looked at this page's own headers, without a body or a cached answer.
+    expect(fetchMock).toHaveBeenCalledWith(HREF, expect.objectContaining({ method: "HEAD", cache: "no-store" }));
+    expect(listeners.size).toBe(0);
+  });
+
+  it.each(["same-origin", "Same-Origin", 'same-origin; report-to="coop"', "  same-origin  "])(
+    "reads the policy as a header does: %j",
+    async (value) => {
+      const { popup, outcome } = setup(value);
+      popup.closed = true;
+      await vi.advanceTimersByTimeAsync(300);
+      expect(await outcome).toMatchObject({ ok: false, e: { code: "timeout" } });
+    },
+  );
+
+  it.each([
+    ["same-origin-allow-popups (the fix, not the problem)", "same-origin-allow-popups"],
+    ["unsafe-none", "unsafe-none"],
+    ["no header at all", null],
+    ["a page that can't be asked (a CSP, or no HEAD)", "fail"],
+  ] as const)("a window that reads closed is the person's refusal when the page has %s: user_rejected", async (_name, coop) => {
+    const { popup, outcome } = setup(coop);
+    popup.closed = true;
+    await vi.advanceTimersByTimeAsync(300);
+    expect(await outcome).toMatchObject({ ok: false, e: { code: "user_rejected", message: "The Clasp window was closed." } });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("asks for the page without its query or fragment, so a one-time link is never replayed", async () => {
+    (fakeWin as unknown as { location: { href: string } }).location = { href: `${HREF}?token=abc&code=1#top` };
+    const { popup, outcome } = setup("same-origin");
+    // setup() resets the location to HREF; put the one with a token back before the window closes.
+    (fakeWin as unknown as { location: { href: string } }).location = { href: "https://dapp.test/auth/verify?token=abc&code=1#top" };
+    popup.closed = true;
+    await vi.advanceTimersByTimeAsync(300);
+    expect(await outcome).toMatchObject({ ok: false, e: { code: "timeout" } });
+    expect(fetchMock.mock.calls[0][0]).toBe("https://dapp.test/auth/verify");
+  });
+
+  it("asks for the document that was loaded, not the route a single-page app has pushed since", async () => {
+    const { popup, outcome } = setup("same-origin");
+    (fakeWin as unknown as { location: { href: string; origin: string } }).location = {
+      href: "https://dapp.test/app/deep/route?x=1",
+      origin: "https://dapp.test",
+    };
+    vi.stubGlobal("performance", { getEntriesByType: () => [{ name: "https://dapp.test/?utm=1" }] });
+    popup.closed = true;
+    await vi.advanceTimersByTimeAsync(300);
+    await outcome;
+    expect(fetchMock.mock.calls[0][0]).toBe("https://dapp.test/");
+  });
+
+  it("ignores a navigation entry from another origin, and a Performance API that isn't there", async () => {
+    const { popup, outcome } = setup("same-origin");
+    (fakeWin as unknown as { location: { href: string; origin: string } }).location = { href: `${HREF}?a=1`, origin: "https://dapp.test" };
+    vi.stubGlobal("performance", { getEntriesByType: () => [{ name: "https://elsewhere.test/page" }] });
+    popup.closed = true;
+    await vi.advanceTimersByTimeAsync(300);
+    await outcome;
+    expect(fetchMock.mock.calls[0][0]).toBe(HREF);
+
+    vi.useRealTimers();
+    const again = setup("same-origin");
+    vi.stubGlobal("performance", {}); // no getEntriesByType: the probe keeps location.href
+    again.popup.closed = true;
+    await vi.advanceTimersByTimeAsync(300);
+    await again.outcome;
+    expect(fetchMock.mock.calls[0][0]).toBe(HREF);
+  });
+
+  it("looks once for a window that reads closed, not once per poll", async () => {
+    const { popup, outcome } = setup("same-origin-allow-popups");
+    popup.closed = true;
+    await vi.advanceTimersByTimeAsync(2000);
+    await outcome;
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("a window that closes AFTER it answered is the person's refusal, with no look at the page", async () => {
+    const { popup, outcome } = setup("same-origin");
+    dispatch({ origin: WALLET, source: popup, data: READY });
+    popup.closed = true;
+    await vi.advanceTimersByTimeAsync(300);
+    expect(await outcome).toMatchObject({ ok: false, e: { code: "user_rejected" } });
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("with no fetch it keeps the old answer", async () => {
+    const { popup, outcome } = setup("same-origin");
+    vi.stubGlobal("fetch", undefined);
+    popup.closed = true;
+    await vi.advanceTimersByTimeAsync(300);
+    expect(await outcome).toMatchObject({ ok: false, e: { code: "user_rejected" } });
+  });
+
+  it("with no page address it keeps the old answer, and never fetches", async () => {
+    const { popup, outcome } = setup("same-origin");
+    (fakeWin as unknown as { location?: unknown }).location = undefined;
+    popup.closed = true;
+    await vi.advanceTimersByTimeAsync(300);
+    expect(await outcome).toMatchObject({ ok: false, e: { code: "user_rejected" } });
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("a window that is open but silent for 20 seconds gets one look, and COOP ends the wait there", async () => {
+    const { outcome } = setup("same-origin");
+    await vi.advanceTimersByTimeAsync(19_999);
+    expect(fetchMock).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(await outcome).toMatchObject({ ok: false, e: { code: "timeout", message: expect.stringContaining("Cross-Origin-Opener-Policy: same-origin") } });
+  });
+
+  it("a window that is open but silent, on a page with no COOP, keeps waiting to the overall deadline, and that timeout still names COOP as a hint", async () => {
+    const { popup, outcome } = setup("same-origin-allow-popups", 60_000);
+    let settled = false;
+    void outcome.then(() => (settled = true));
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(settled).toBe(false);
+    // Slow, not dead: it can still answer ready, and be sent the request.
+    dispatch({ origin: WALLET, source: popup, data: READY });
+    expect(popup.postMessage).toHaveBeenCalledTimes(1);
+  });
+
+  it("the overall deadline, with no ready, still names COOP as a hint", async () => {
+    const { outcome } = setup("same-origin-allow-popups", 60_000);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(await outcome).toMatchObject({
+      ok: false,
+      e: { code: "timeout", message: expect.stringContaining("check that this site does not send Cross-Origin-Opener-Policy") },
+    });
+  });
+
+  it("a window that answers before 20 seconds is never looked into", async () => {
+    const { popup, outcome } = setup("same-origin");
+    await vi.advanceTimersByTimeAsync(5_000);
+    dispatch({ origin: WALLET, source: popup, data: READY });
+    const [envelope] = popup.postMessage.mock.calls[0] as [{ id: string }, string];
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(fetchMock).not.toHaveBeenCalled();
+    dispatch({ origin: WALLET, source: popup, data: { clasp: "response", v: 1, id: envelope.id, ok: true, result: { address: "rAddr" } } });
+    expect(await outcome).toEqual({ ok: true });
+  });
+
+  it("a ready that arrives after the rejection is ignored: nothing is sent to the window, and the instance is free", async () => {
+    const { sdk, popup, outcome } = setup("same-origin");
+    popup.closed = true;
+    await vi.advanceTimersByTimeAsync(300);
+    await outcome;
+    dispatch({ origin: WALLET, source: popup, data: READY });
+    expect(popup.postMessage).not.toHaveBeenCalled();
+    fakeWin.open.mockReturnValueOnce(null);
+    await expect(sdk.connect()).rejects.toMatchObject({ code: "popup_blocked" });
+  });
+
+  it("an answer that comes while the look is under way is still delivered", async () => {
+    vi.useFakeTimers();
+    (fakeWin as unknown as { location: { href: string } }).location = { href: HREF };
+    let release: (r: unknown) => void = () => {};
+    vi.stubGlobal("fetch", vi.fn(() => new Promise((resolve) => (release = resolve))));
+    const sdk = new ClaspConnect({ walletUrl: WALLET });
+    const popup = makeFakePopup();
+    fakeWin.open.mockReturnValueOnce(popup);
+    const p = sdk.connect().then(() => "answered", (e: ClaspError) => e.code);
+    await vi.advanceTimersByTimeAsync(20_000); // the look starts
+    dispatch({ origin: WALLET, source: popup, data: READY });
+    const [envelope] = popup.postMessage.mock.calls[0] as [{ id: string }, string];
+    dispatch({ origin: WALLET, source: popup, data: { clasp: "response", v: 1, id: envelope.id, ok: true, result: { address: "rAddr" } } });
+    release(headers("same-origin"));
+    expect(await p).toBe("answered");
+  });
+
+  it("gives up on a page that never answers the look, after 3 seconds, and keeps the old answer", async () => {
+    vi.useFakeTimers();
+    (fakeWin as unknown as { location: { href: string } }).location = { href: HREF };
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(
+        (_href: string, init: { signal?: AbortSignal }) =>
+          new Promise((_resolve, reject) => init.signal?.addEventListener("abort", () => reject(new DOMException("aborted", "AbortError")))),
+      ),
+    );
+    const sdk = new ClaspConnect({ walletUrl: WALLET });
+    const popup = makeFakePopup();
+    fakeWin.open.mockReturnValueOnce(popup);
+    const p = sdk.connect().catch((e: ClaspError) => e.code);
+    popup.closed = true;
+    await vi.advanceTimersByTimeAsync(300);
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(await p).toBe("user_rejected");
+  });
+});
+
+describe("popup_blocked", () => {
+  const blocked = async () => {
+    const sdk = new ClaspConnect({ walletUrl: WALLET });
+    fakeWin.open.mockReturnValueOnce(null);
+    return sdk.connect().catch((e: ClaspError) => e);
+  };
+
+  it("says the call must come straight from a click when the browser knows there was none", async () => {
+    vi.stubGlobal("navigator", { userActivation: { isActive: false, hasBeenActive: true } });
+    const e = await blocked();
+    expect(e).toBeInstanceOf(ClaspError);
+    expect(e).toMatchObject({ code: "popup_blocked", message: expect.stringContaining("straight from a click") });
+    expect((e as ClaspError).message).toContain("no await before it");
+  });
+
+  it("keeps the old words when there was a click (the blocker is the browser's setting), or when the browser can't say", async () => {
+    const old = "The browser blocked the Clasp window — call from a click handler.";
+    vi.stubGlobal("navigator", { userActivation: { isActive: true, hasBeenActive: true } });
+    expect(await blocked()).toMatchObject({ code: "popup_blocked", message: old });
+    vi.stubGlobal("navigator", {});
+    expect(await blocked()).toMatchObject({ code: "popup_blocked", message: old });
+    vi.stubGlobal("navigator", undefined);
+    expect(await blocked()).toMatchObject({ code: "popup_blocked", message: old });
+  });
+});
+
+describe("exported types", () => {
+  it("include IouAmount, for a Payment's Amount, and the network option", () => {
+    function typeChecks(clasp: ClaspConnect) {
+      const amount: IouAmount = { currency: "USD", issuer: "rIssuer", value: "1.5" };
+      void clasp.signAndSubmit({ tx: { TransactionType: "Payment", Destination: "rDest", Amount: amount } });
+      const options: ClaspConnectOptions = { network: "testnet", walletUrl: "https://wallet.test", timeoutMs: 1 };
+      void new ClaspConnect(options);
+      // @ts-expect-error the network is "mainnet" or "testnet"
+      void new ClaspConnect({ network: "devnet" });
     }
     expect(typeChecks).toBeTypeOf("function");
   });

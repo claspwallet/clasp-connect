@@ -9,6 +9,7 @@ import {
   type ClaspErrorCode,
   type ClaspRequest,
   type ConnectParams,
+  type ClaspNetwork,
   type ConnectResult,
   type EvmConnectParams,
   type EvmConnectResult,
@@ -67,7 +68,112 @@ export type ClaspConnectOptions = {
   walletUrl?: string;
   /** default 5 minutes — approvals involve a human */
   timeoutMs?: number;
+  /**
+   * The network `connect`, `signAndSubmit` and `sign` use when a call names none; a call's own
+   * `network` always wins. Set it once, to `"testnet"` while you build, so no call can spend
+   * mainnet money by leaving the network out.
+   *
+   * Leave it out and nothing changes: a call that names no network gets the wallet's default,
+   * which is mainnet. It does not reach the EVM methods (`evmConnect` and the rest, which the
+   * wagmi connector drives): their calls name their own network, and a dual sign-in's `evm`
+   * follows the call's.
+   */
+  network?: ClaspNetwork;
 };
+
+/** How long the Clasp window gets to say `ready` before the page looks into why it hasn't. */
+const READY_CHECK_MS = 20_000;
+/** How long the page's own header check may take before it is given up on. */
+const COOP_CHECK_MS = 3_000;
+
+/**
+ * The page's own `Cross-Origin-Opener-Policy: same-origin` cuts the Clasp window off from it:
+ * the window opens, but the two can never talk. Said as a fact, because the SDK has just read
+ * the header.
+ */
+const COOP_FOUND_MESSAGE =
+  "This page sends Cross-Origin-Opener-Policy: same-origin, which cuts it off from the Clasp window it opens, so the two can't talk. Send same-origin-allow-popups instead (or no header) on the page that calls Clasp, then try again.";
+/** The same cause, as a hint, when the SDK could not check. */
+const COOP_HINT_MESSAGE =
+  "Timed out before the Clasp window answered. If this repeats, check that this site does not send Cross-Origin-Opener-Policy: same-origin.";
+
+/**
+ * The address of the document this page was loaded from, to ask for its headers. COOP belongs to
+ * the document a browser loaded, not to the route a single-page app has pushed since, so the
+ * navigation entry's address is preferred over `location.href`. The query and the fragment are
+ * dropped: a headers probe must never replay a one-time link (`?token=`, an OAuth `?code=`).
+ */
+function documentUrl(): string | undefined {
+  if (typeof window === "undefined") return undefined;
+  let href = window.location?.href;
+  try {
+    const entry = performance.getEntriesByType("navigation")[0];
+    if (entry && new URL(entry.name).origin === window.location?.origin) href = entry.name;
+  } catch {
+    /* no Performance API here: keep location.href */
+  }
+  if (typeof href !== "string") return undefined;
+  try {
+    const url = new URL(href);
+    url.search = "";
+    url.hash = "";
+    return url.href;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Does this page send `Cross-Origin-Opener-Policy: same-origin`? Read off the page's own headers
+ * with a same-origin `HEAD` (a CSP's `connect-src 'self'` allows it). False when it doesn't, and
+ * false when it can't be told (no fetch, a failure, a server that refuses `HEAD`): the caller
+ * then keeps what it was going to say. `same-origin-allow-popups` is the fix, not the problem.
+ * A best-effort diagnosis: a page whose headers differ by query string is read without it.
+ */
+async function pageCutsOffPopups(): Promise<boolean> {
+  try {
+    const href = documentUrl();
+    if (typeof fetch !== "function" || typeof href !== "string") return false;
+    const controller = typeof AbortController === "function" ? new AbortController() : undefined;
+    const timer = controller ? setTimeout(() => controller.abort(), COOP_CHECK_MS) : undefined;
+    try {
+      const res = await fetch(href, { method: "HEAD", cache: "no-store", signal: controller?.signal });
+      const policy = res.headers.get("cross-origin-opener-policy");
+      return policy !== null && policy.split(";")[0].trim().toLowerCase() === "same-origin";
+    } finally {
+      if (timer !== undefined) clearTimeout(timer);
+    }
+  } catch {
+    return false;
+  }
+}
+
+/** The browser blocked the window. With no click behind the call, say so: that is the usual cause. */
+function popupBlockedMessage(): string {
+  const noClick = typeof navigator !== "undefined" && navigator.userActivation?.isActive === false;
+  return noClick
+    ? "The browser blocked the Clasp window because the call didn't come straight from a click. Call Clasp directly inside the click handler, with no await before it."
+    : "The browser blocked the Clasp window — call from a click handler.";
+}
+
+function isRecord(x: unknown): x is Record<string, unknown> {
+  return typeof x === "object" && x !== null && !Array.isArray(x);
+}
+
+/**
+ * A request that asked for Xahau and got an answer with no `ledger: "xahau"` echo went to a
+ * Clasp that predates Xahau: it ignored the field and answered for the XRP Ledger. Rejected, so
+ * no site ever treats that answer as Xahau's. (The NetworkID the SDK writes into a transaction
+ * is the other lock: that transaction can never apply to the XRP Ledger.)
+ */
+function xahauEchoRefusal(sent: unknown, answer: unknown): ClaspError | null {
+  if (!isRecord(sent) || sent.ledger !== "xahau") return null;
+  if (isRecord(answer) && answer.ledger === "xahau") return null;
+  return new ClaspError(
+    "unsupported_tx",
+    "This Clasp doesn't speak Xahau yet, so nothing was signed for Xahau.",
+  );
+}
 
 /** The wallet's origin from a `walletUrl`, or a ClaspError that says what was wrong with it. */
 function walletOriginOf(walletUrl: unknown): string {
@@ -121,6 +227,7 @@ export class ClaspConnect {
   private readonly walletOrigin: string;
   private readonly popupUrl: string;
   private readonly timeoutMs: number;
+  private readonly network: ClaspNetwork | undefined;
   /**
    * Per-instance: window.open with a FIXED name navigates an existing window
    * of that name, so a second ClaspConnect on the same page (say, the wagmi
@@ -135,6 +242,13 @@ export class ClaspConnect {
     this.walletOrigin = origin;
     this.popupUrl = `${origin}/connect/`;
     this.timeoutMs = opts.timeoutMs ?? 300_000;
+    if (opts.network !== undefined && opts.network !== "mainnet" && opts.network !== "testnet") {
+      throw new ClaspError(
+        "bad_request",
+        `network must be "mainnet" or "testnet" (got ${JSON.stringify(opts.network)}).`,
+      );
+    }
+    this.network = opts.network;
   }
 
   connect(params: ConnectParams = {}): Promise<ConnectResult> {
@@ -142,7 +256,8 @@ export class ClaspConnect {
     // neither of the two is still refused here, not in a window.
     const refused = ledgerRefusal(params);
     if (refused) return Promise.reject(new ClaspError(refused.code, refused.message));
-    return this.request("connect", params) as Promise<ConnectResult>;
+    const asked = this.withDefaultNetwork(params);
+    return this.request("connect", asked).then((answer) => this.echoed(asked, answer)) as Promise<ConnectResult>;
   }
 
   signAndSubmit(params: SignAndSubmitParams): Promise<SignAndSubmitResult> {
@@ -174,11 +289,27 @@ export class ClaspConnect {
     return this.request("evm_sign_typed_data", params) as Promise<EvmSignTypedDataResult>;
   }
 
-  /** `sign_and_submit` and `sign`: the Xahau lock first (`pinXahauNetwork`), then the popup. */
+  /**
+   * `sign_and_submit` and `sign`: the instance's default network, then the Xahau lock
+   * (`pinXahauNetwork`, which must see the network the request will really use), then the popup.
+   */
   private signing(method: "sign_and_submit" | "sign", params: SignAndSubmitParams): Promise<unknown> {
-    const pinned = pinXahauNetwork(params);
+    const pinned = pinXahauNetwork(this.withDefaultNetwork(params));
     if (!pinned.ok) return Promise.reject(new ClaspError(pinned.code, pinned.message));
-    return this.request(method, pinned.params);
+    return this.request(method, pinned.params).then((answer) => this.echoed(pinned.params, answer));
+  }
+
+  /** The request with the instance's default network written in, when it has one and the call named none. */
+  private withDefaultNetwork<T>(params: T): T {
+    if (this.network === undefined || !isRecord(params) || params.network !== undefined) return params;
+    return { ...params, network: this.network };
+  }
+
+  /** The answer, or a refusal when a Xahau request got no Xahau echo. */
+  private echoed(sent: unknown, answer: unknown): unknown {
+    const refusal = xahauEchoRefusal(sent, answer);
+    if (refusal) throw refusal;
+    return answer;
   }
 
   private request(method: ClaspRequest["method"], params: unknown): Promise<unknown> {
@@ -218,11 +349,15 @@ export class ClaspConnect {
       // dead zone — a ReferenceError that also leaves `busy` stuck true.
       let closePoll: number | undefined = undefined;
       let deadline: number | undefined = undefined;
+      let readyCheck: number | undefined = undefined;
+      // True while the page's own headers are being read (see `askWhyNoReady`).
+      let looking = false;
 
       const cleanup = () => {
         window.removeEventListener("message", onMessage);
         if (closePoll !== undefined) clearInterval(closePoll);
         if (deadline !== undefined) clearTimeout(deadline);
+        if (readyCheck !== undefined) clearTimeout(readyCheck);
         this.busy = false;
         // Deliberately NOT popup.close(): the window owns its own lifecycle.
         // Closing it here killed a window that could be mid-signature (the
@@ -239,6 +374,22 @@ export class ClaspConnect {
         settled = true;
         cleanup();
         fn();
+      };
+
+      /**
+       * The window never said `ready`. Either this page's own COOP cut it off (then say so: it is
+       * never the person's doing, and "closed" would read as a refusal), or it is slow, or the
+       * person closed it. Looks at the page's headers, then calls `otherwise` when COOP is not
+       * the cause. A `ready` that arrives meanwhile is harmless: nothing was sent before it.
+       */
+      const askWhyNoReady = (otherwise: () => void) => {
+        looking = true;
+        void pageCutsOffPopups().then((cut) => {
+          looking = false;
+          if (settled) return;
+          if (cut) finish(() => reject(new ClaspError("timeout", COOP_FOUND_MESSAGE)));
+          else otherwise();
+        });
       };
 
       const onMessage = (e: MessageEvent) => {
@@ -270,34 +421,32 @@ export class ClaspConnect {
 
       popup = window.open(this.popupUrl, this.windowName, "width=420,height=680,popup=yes");
       if (!popup) {
-        finish(() =>
-          reject(
-            new ClaspError(
-              "popup_blocked",
-              "The browser blocked the Clasp window — call from a click handler.",
-            ),
-          ),
-        );
+        finish(() => reject(new ClaspError("popup_blocked", popupBlockedMessage())));
         return;
       }
 
+      const userRejected = () =>
+        finish(() => reject(new ClaspError("user_rejected", "The Clasp window was closed.")));
       closePoll = window.setInterval(() => {
-        if (popup?.closed && !settled) {
-          finish(() =>
-            reject(new ClaspError("user_rejected", "The Clasp window was closed.")),
-          );
-        }
+        if (!popup?.closed || settled || looking) return;
+        // Closed after it answered: the person's own hand.
+        if (gotReady) return userRejected();
+        // Closed before it ever answered: the person, or this page's own COOP, which makes
+        // the browser report the window closed from the start. Only the header says which.
+        askWhyNoReady(userRejected);
       }, 300);
+
+      // A window that is open but silent for this long: COOP again, or a slow network. Looks
+      // once, and keeps waiting (to the overall deadline) unless COOP is the cause.
+      readyCheck = window.setTimeout(() => {
+        if (gotReady || settled || looking) return;
+        askWhyNoReady(() => {});
+      }, READY_CHECK_MS);
 
       deadline = window.setTimeout(() => {
         finish(() =>
           reject(
-            new ClaspError(
-              "timeout",
-              gotReady
-                ? timeoutAfterReady(method)
-                : "Timed out before the Clasp window answered. If this repeats, check that this site does not send Cross-Origin-Opener-Policy: same-origin.",
-            ),
+            new ClaspError("timeout", gotReady ? timeoutAfterReady(method) : COOP_HINT_MESSAGE),
           ),
         );
       }, this.timeoutMs);
@@ -336,6 +485,7 @@ export type {
   EvmTxFields,
   EvmTxParsed,
   EvmTxValidation,
+  IouAmount,
   SignAndSubmitParams,
   SignAndSubmitResult,
   SignParams,

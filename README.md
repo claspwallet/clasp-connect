@@ -1,57 +1,208 @@
 # clasp-connect
 
-Dapp SDK for [Clasp](https://claspwallet.com) — the passkey wallet for the
-XRP Ledger, XRPL EVM and Xahau. One passkey touch derives all three; the user
-holds the seed; every approval is a fresh touch in a Clasp-owned popup that
-shows exactly what is being signed. **Clasp never signs what it can't show.**
+Add [Clasp](https://claspwallet.com) to your app: sign people in and sign
+transactions on the XRP Ledger, Xahau and XRPL EVM, with one passkey touch.
+Nothing for your users to install, and no signup and no API key for you.
 
-Two faces, one package, zero runtime dependencies:
+Clasp is a passkey wallet. The person holds the keys, and every approval is a
+fresh touch in a Clasp-owned window that shows exactly what is being signed.
+This package has zero runtime dependencies.
 
-- **`clasp-connect`** — the vanilla SDK: XRP Ledger and Xahau sign-in, signing
-  and sending, and the XRPL EVM methods, over a popup + postMessage transport.
-- **`clasp-connect/wagmi`** — a [wagmi](https://wagmi.sh) v2 or v3 connector for
-  XRPL EVM dapps (plus `clasp-connect/rainbowkit` for RainbowKit).
-
-What changed in each release is in [CHANGELOG.md](./CHANGELOG.md).
-
-## Install
-
-The vanilla SDK, with zero dependencies:
+| You're building | Use | First code |
+|---|---|---|
+| An XRP Ledger or Xahau app | `clasp-connect` | `new ClaspConnect({ network: "testnet" }).connect()` |
+| A React app | `clasp-connect/react` | `<ClaspProvider network="testnet"><ClaspButton /></ClaspProvider>` |
+| An XRPL EVM app (wagmi, RainbowKit) | `clasp-connect/wagmi` | `connectors: [claspConnector()]` |
+| An app for any XRPL wallet | BYOW, the open protocol (Clasp is one wallet that speaks it) | [Any XRPL wallet](#any-xrpl-wallet) |
+| Your server, verifying a sign-in | `clasp-connect/server` | `await verifySignIn(result, { origin, challenge })` |
 
 ```sh
 npm i clasp-connect
 ```
 
-With the wagmi connector:
+Working projects to start from are in [`examples/`](./examples): one HTML file
+with no build step, and a Vite + React project that signs in on the XRP Ledger,
+Xahau and XRPL EVM.
 
-```sh
-npm i clasp-connect @wagmi/core viem
-```
-
-## wagmi (XRPL EVM dapps)
+## The XRP Ledger and Xahau
 
 ```ts
-import { createConfig, http } from "wagmi";
-import { claspConnector, xrplevm, xrplevmTestnet } from "clasp-connect/wagmi";
+import { ClaspConnect } from "clasp-connect";
 
-export const config = createConfig({
-  chains: [xrplevm, xrplevmTestnet],
-  transports: { [xrplevm.id]: http(), [xrplevmTestnet.id]: http() },
-  connectors: [claspConnector()],
-});
+const clasp = new ClaspConnect({ network: "testnet" }); // play money
+
+document.querySelector("button")!.onclick = async () => {
+  const { address } = await clasp.connect(); // opens Clasp; the person touches to share
+  const { hash } = await clasp.signAndSubmit({
+    tx: { TransactionType: "Payment", Destination: "rEzuT5Grm7tyFYP4QqX58pcvfCaJjKzcnG", Amount: "1000000" }, // 1 XRP, in drops
+  });
+};
 ```
 
-That's the whole integration. `useConnect`, `useAccount`, `useBalance`,
-`useReadContract`, SIWE via `signMessage`, `useSendTransaction`,
-`useWriteContract` for any contract, and `useSignTypedData` — all work.
-Every transaction renders in the Clasp popup at the deepest fidelity
-available: known operations (transfers, approvals, NFT moves) decoded in
-full, calls against explorer-verified contracts decoded by name and
-arguments, and everything else shown byte-for-byte behind a warning — the
-user always decides. The two deliberate refusals: `eth_sign` (blind signing)
-and sign-in messages naming a different site than yours.
+Three things to know before this works:
 
-### RainbowKit
+- **Call from a click.** The browser only opens the window inside a click
+  handler, and Safari is strictest. Put nothing before the call that waits (an
+  `await`, a `fetch`).
+- **Your page must not send `Cross-Origin-Opener-Policy: same-origin`.** It cuts
+  your page off from the Clasp window, and nothing can be answered. Use
+  `same-origin-allow-popups`, or send no header. See [When it doesn't work](#when-it-doesnt-work).
+- **Name the network.** `network: "testnet"` is play money. A call that names
+  none gets mainnet, which is real money, so set it once on the client as above
+  (a call's own `network` wins) and change that one line when you ship. To fund
+  a test account, open Clasp's Settings, tick "Show test networks" under
+  Advanced, and choose Testnet under "XRP Ledger network". Home then offers a
+  faucet.
+
+`connect` answers `{ address, publicKey, network }`. `signAndSubmit` waits for
+the ledger and resolves only on `tesSUCCESS`. To sign without sending, call
+`sign`: the same review and touch, and you get the signed transaction
+(`tx_blob`) back to submit yourself. If Clasp filled `LastLedgerSequence`, that
+signature expires a few ledgers later.
+
+Clasp signs any transaction you send, exactly as sent, and fills only what you
+leave out: `Account`, `Sequence`, `Fee` and `LastLedgerSequence`. A fee you set
+is shown to the person as yours. See [Reference](#reference).
+
+## React
+
+```tsx
+import { ClaspProvider, ClaspButton } from "clasp-connect/react";
+import "clasp-connect/react/styles.css"; // once, anywhere
+
+export function App() {
+  return (
+    <ClaspProvider network="testnet">
+      <ClaspButton />
+    </ClaspProvider>
+  );
+}
+```
+
+`<ClaspButton />` is "Sign in with Clasp". Its click shares an address, and once
+connected it shows the short address (a click disconnects). To read the account
+or sign, use the hook anywhere under the provider:
+
+```tsx
+import { useClasp } from "clasp-connect/react";
+
+export function Pay() {
+  const { address, signAndSubmit } = useClasp();
+  if (!address) return null;
+  return (
+    <button
+      onClick={() =>
+        signAndSubmit({ tx: { TransactionType: "Payment", Destination: "rEzuT5Grm7tyFYP4QqX58pcvfCaJjKzcnG", Amount: "1000000" } })
+      }
+    >
+      Pay 1 XRP from {address}
+    </button>
+  );
+}
+```
+
+`useClasp()` returns `{ address, publicKey, network, ledger, status, error, connect, signIn, signAndSubmit, sign, disconnect }`.
+`status` is `"idle"`, `"connecting"`, `"connected"` or `"signing"`. A call that
+fails rejects (catch it) and also lands in `error`.
+
+- **Next.js and other server renderers.** `clasp-connect/react` starts with
+  `"use client"`, so a server component can render `<ClaspProvider>`; it can't
+  pass a function prop such as `onClick` to the button. Nothing here touches
+  `window` while rendering.
+- **The address is remembered** in your origin's `localStorage`
+  (`clasp-connect.v1.xrpl`: address, public key, network and ledger, never a key
+  or a proof) and restored on reload without opening a window; its `network` is the
+  one it was connected with, not re-checked against the provider's. `disconnect()`
+  forgets it. The wallet keeps no session, so a restored address is a hint about
+  who was connected, not proof of who is: to know, [verify on your server](#verify-on-your-server).
+- **Sign in with a challenge from your server.** Fetch the challenge before the
+  click, then pass `onClick`, which replaces the default click in every state:
+
+  ```tsx
+  import { ClaspButton, useClasp } from "clasp-connect/react";
+
+  declare const challenge: string; // fetched from your server before the click
+  declare function sendToMyServer(result: unknown): void;
+
+  export function SignIn() {
+    const { signIn } = useClasp();
+    return <ClaspButton onClick={() => signIn({ challenge }).then(sendToMyServer)} />;
+  }
+  ```
+
+- **Theming.** `theme="auto"` follows the system theme; a site with its own
+  switch should pass `"light"` or `"dark"`. Set `--clasp-wax`, `--clasp-on-wax`,
+  `--clasp-surface`, `--clasp-ink`, `--clasp-ink-dim`, `--clasp-line`,
+  `--clasp-radius` and `--clasp-font` on the button or an ancestor, or pass
+  `className`. The stylesheet sets no inline styles, so a strict
+  Content-Security-Policy is fine.
+
+## XRPL EVM (wagmi and RainbowKit)
+
+```sh
+npm i clasp-connect wagmi viem @tanstack/react-query
+```
+
+```tsx
+import type { ReactNode } from "react";
+import { createConfig, http, WagmiProvider } from "wagmi";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { claspConnector, xrplevm, xrplevmTestnet } from "clasp-connect/wagmi";
+
+const config = createConfig({
+  chains: [xrplevmTestnet, xrplevm], // testnet first: connect() uses the first chain
+  transports: { [xrplevmTestnet.id]: http(), [xrplevm.id]: http() },
+  connectors: [claspConnector()],
+});
+const queryClient = new QueryClient();
+
+export function Providers({ children }: { children: ReactNode }) {
+  return (
+    <WagmiProvider config={config}>
+      <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
+    </WagmiProvider>
+  );
+}
+```
+
+If you already run wagmi, the integration is the one line,
+`connectors: [claspConnector()]`. Connect from a click, on the test chain:
+
+```tsx
+import { useAccount, useConnect, useConnectors } from "wagmi";
+import { xrplevmTestnet } from "clasp-connect/wagmi";
+
+export function SignIn() {
+  const { address } = useAccount();
+  const { connect } = useConnect();
+  const clasp = useConnectors().find((c) => c.id === "clasp");
+  if (address) return <p>{address}</p>;
+  return (
+    // From a click, on the test chain: this opens the Clasp window.
+    <button onClick={() => clasp && connect({ connector: clasp, chainId: xrplevmTestnet.id })}>
+      Sign in with Clasp
+    </button>
+  );
+}
+```
+
+Without a `chainId`, `connect` uses the first chain in your config. `useAccount`,
+`useBalance`, `useReadContract`, `useSendTransaction`, `useWriteContract`,
+`useSignTypedData` and SIWE through `useSignMessage` all work against it. Every
+transaction renders in the Clasp window at the deepest fidelity available:
+known operations (transfers, approvals, NFT moves) decoded in full, calls
+against explorer-verified contracts decoded by name and arguments, and
+everything else shown byte for byte behind a warning. The person always
+decides. Two things are refused on purpose: `eth_sign` (blind signing) and a
+sign-in message that names a different site than yours.
+
+**Tested install.** The line above installs cleanly into an empty project on npm
+11 and Node 22, with wagmi 3 (and with `wagmi@2`): wagmi brings its own
+`@wagmi/core`. `@wagmi/core` and `viem` are optional peers of this package and
+only supply types; any `@wagmi/core` in `^2.9.0 || ^3.0.0` works, with `viem`
+2.x. Without React, `npm i clasp-connect @wagmi/core viem` is the whole install.
+
+**RainbowKit** takes the same connector as a wallet:
 
 ```ts
 import { connectorsForWallets } from "@rainbow-me/rainbowkit";
@@ -63,165 +214,233 @@ const connectors = connectorsForWallets(
 );
 ```
 
-## Vanilla SDK
+To use the XRPL EVM without wagmi, see [XRPL EVM without wagmi](#xrpl-evm-without-wagmi).
+
+## Verify on your server
+
+A page can say anything, so a site that treats an address as "who is signed in"
+checks the proof where the page can't touch it. The server issues a fresh
+challenge into an HttpOnly cookie, the page passes it to Clasp, and the login
+route reads the cookie, clears it and checks the proof. The page:
 
 ```ts
 import { ClaspConnect } from "clasp-connect";
 
-const clasp = new ClaspConnect();
+const clasp = new ClaspConnect({ network: "testnet" });
+// Before any click: the popup may only open from one, with nothing awaited first.
+const { challenge } = await (await fetch("/api/challenge")).json();
 
-// "testnet" is play money. Leave it out and Clasp uses mainnet, which is
-// real money. Change this one line when you ship.
-const network = "testnet";
-
-// XRP Ledger
-const { address, proof } = await clasp.connect({
-  network,
-  challenge: crypto.randomUUID(),
-});
-const { hash } = await clasp.signAndSubmit({
-  network,
-  tx: { TransactionType: "Payment", Destination: "r…", Amount: "1000000" },
-  address,
-});
-
-// Sign without sending (0.4.0): the same review and touch, and you get the
-// signed transaction back to submit yourself. If Clasp filled
-// LastLedgerSequence, the signature expires a few ledgers later.
-const { tx_blob } = await clasp.sign({
-  network,
-  tx: { TransactionType: "Payment", Destination: "r…", Amount: "1000000" },
-  address,
-});
-
-// The XRP Ledger and XRPL EVM with one touch (0.4.0): the same popup also shares the XRPL EVM address.
-const both = await clasp.connect({ network, challenge: crypto.randomUUID(), evm: {} });
-// both.address (XRP Ledger), both.evm?.address and both.evm?.chainId (XRPL EVM).
-// A Clasp that predates the field answers without `evm`: fall back to evmConnect on the next click.
-
-// Xahau (0.5.0): the same methods with one more field. The address is the same r… as the
-// XRP Ledger's, with its own balance and its own kinds of transaction (hooks).
-const xahau = await clasp.connect({ network, ledger: "xahau" });
-// A Clasp that predates Xahau ignores `ledger` and answers for the XRP Ledger,
-// so check the echo before you rely on it.
-if (xahau.ledger !== "xahau") throw new Error("This Clasp doesn't speak Xahau yet");
-const paid = await clasp.signAndSubmit({
-  network, // required for Xahau
-  ledger: "xahau",
-  address: xahau.address,
-  tx: { TransactionType: "Payment", Destination: "r…", Amount: "1000000" }, // 1 XAH, in drops
-});
-
-// XRPL EVM
-const evm = await clasp.evmConnect({ network });
-const { signature } = await clasp.evmPersonalSign({
-  network,
-  address: evm.address,
-  messageHex: "0x…", // hex-encoded message bytes (personal_sign params[0])
-});
-const sent = await clasp.evmSignAndSubmit({
-  network,
-  address: evm.address,
-  tx: { to: "0x…", value: "0xde0b6b3a7640000" }, // hex wei
-});
+document.querySelector("button")!.onclick = async () => {
+  const result = await clasp.connect({ challenge }); // the proof comes back in the result
+  await fetch("/api/login", { method: "POST", body: JSON.stringify(result) });
+};
 ```
 
-`network` is per call and nothing remembers it between calls, so name it
-every time. With wagmi, connect on the test chain with
-`connect({ connector, chainId: xrplevmTestnet.id })`. To fund a test
-account, open Clasp's Settings, tick "Show test networks" under Advanced,
-and choose Testnet.
+The server, as two plain `Request` to `Response` handlers (they fit Next.js
+route handlers, Hono, Deno and most others):
 
-Calls must originate from a user gesture (click handlers) or the browser
-blocks the popup — Safari is strictest. One request per popup; one request
-in flight per `ClaspConnect` instance. Called on a server, with no page and so
-no window, every method rejects with a `ClaspError` (`bad_request`) and leaves
-the instance usable.
+```ts
+import { verifySignIn, SignInError } from "clasp-connect/server";
 
-### Sign in on two ledgers with one touch
+const ORIGINS = ["https://yoursite.com", "https://www.yoursite.com"];
+const COOKIE = "clasp_challenge";
 
-`connect` with `evm: {}` shares the XRPL EVM address on the same screen, with
-the same touch (0.4.0). The answer carries it as `evm: { address, chainId,
-network }`, EIP-55 checksummed. `evm.network` defaults to the request's
-`network`, and passes the same mainnet gate. A Clasp that predates the field
-answers without `evm`, so ask with `evmConnect` then (a second window, so a
-second click). It works with Xahau too: `connect({ network, ledger: "xahau",
-evm: {} })` answers with `ledger: "xahau"` and the same `evm`.
+export function challenge(): Response {
+  const nonce = crypto.randomUUID();
+  const cookie = `${COOKIE}=${nonce}; HttpOnly; Secure; SameSite=Strict; Path=/; Max-Age=300`;
+  return Response.json({ challenge: nonce }, { headers: { "Set-Cookie": cookie } });
+}
 
-The `proof`, when you send a `challenge`, is signed by the wallet's key and
-does not name a ledger. The same key signs for the XRP Ledger and Xahau, so a
-proof from either ledger proves the same thing. If your backend needs to know
-which ledger a sign-in was for, put it in the challenge.
+export async function login(req: Request): Promise<Response> {
+  const nonce = new RegExp(`(?:^|; )${COOKIE}=([^;]+)`).exec(req.headers.get("cookie") ?? "")?.[1];
+  const headers = { "Set-Cookie": `${COOKIE}=; HttpOnly; Secure; Path=/; Max-Age=0` }; // single use
+  try {
+    const { address } = await verifySignIn(await req.json(), { origin: ORIGINS, challenge: nonce ?? "" });
+    return Response.json({ address }, { headers }); // start your session for `address` here
+  } catch (e) {
+    if (e instanceof SignInError) return new Response("Sign-in failed", { status: 401, headers });
+    throw e;
+  }
+}
+```
+
+`verifySignIn(result, { origin, challenge })` returns `{ address, publicKey }`
+and nothing else, or throws a `SignInError`. It rebuilds the signed text itself
+from your `origin` (a string or a list, so the apex and `www` both work; a full
+URL is reduced to its origin) and the `challenge`, so nothing in the request can
+widen what it accepts. Read the challenge from your own storage (a cookie or a
+session), never from the request body, and use it once. `verifySignIn` keeps no
+state, so stopping a replay is yours: clear the challenge as you read it, as the
+login handler above does, or a captured proof works again for as long as it
+lives.
+
+- **What the proof covers:** the address and the public key, bound to your site's
+  origin and to that challenge. `network`, `ledger` and `evm` are **not**
+  covered, so don't trust them from the page.
+- **Say "sign-in failed"** to the visitor for any `SignInError`; its `message` is
+  for your logs. The codes are in [Errors](#errors).
+- **Where it runs:** Node 20.19, 22 and 24, and Deno. It uses WebCrypto's
+  Ed25519 and imports no `node:` module at load. Node 20 prints one
+  "ExperimentalWarning: The Ed25519 Web Crypto API" line the first time. Bun and
+  edge runtimes haven't been tried, so none is claimed.
+- A bad `origin` option (not a URL) is your configuration's fault and throws a
+  plain `TypeError`, not a `SignInError`.
 
 ## Xahau
 
 Xahau is a separate ledger from the XRP Ledger, with its own balances and its
-own kinds of transaction. The same key opens the same `r…` address on both.
-`connect`, `signAndSubmit` and `sign` take one more field, `ledger: "xahau"`
-(absent means the XRP Ledger), and the answer echoes it.
+own kinds of transaction (hooks). The same key opens the same `r…` address on
+both. `connect`, `signAndSubmit` and `sign` take one more field,
+`ledger: "xahau"` (absent means the XRP Ledger), and the answer echoes it.
 
-- **`network` is required** on `signAndSubmit` and `sign`, and the types say
-  so: a Xahau request without it doesn't compile, and at run time it rejects
-  `bad_request` before any window opens. It says which of Xahau's two networks
-  you mean, `"testnet"` or `"mainnet"`. On `connect` it is optional, like on the
-  XRP Ledger.
+```ts
+import { ClaspConnect } from "clasp-connect";
+
+const clasp = new ClaspConnect({ network: "testnet" });
+
+document.querySelector("button")!.onclick = async () => {
+  const { address } = await clasp.connect({ ledger: "xahau" });
+  await clasp.signAndSubmit({
+    network: "testnet", // TypeScript wants it named here for Xahau
+    ledger: "xahau",
+    address,
+    tx: { TransactionType: "Payment", Destination: "rEzuT5Grm7tyFYP4QqX58pcvfCaJjKzcnG", Amount: "1000000" }, // 1 XAH, in drops
+  });
+};
+```
+
+- **`network` picks which of Xahau's two networks.** On `signAndSubmit` and
+  `sign` it is required by the types, and a request without it rejects
+  `bad_request` before any window opens. With `new ClaspConnect({ network })`
+  JavaScript callers can leave it out; TypeScript callers still name it.
+- **The SDK checks the answer for you** (since 0.6.0). A Clasp that predates
+  Xahau ignores `ledger` and answers for the XRP Ledger, where the same address
+  holds real XRP; the SDK rejects that answer `unsupported_tx` ("This Clasp
+  doesn't speak Xahau yet, so nothing was signed for Xahau."). You write no check.
 - **The SDK writes Xahau's `NetworkID`** into your transaction when you leave it
-  out: 21337 on mainnet, 21338 on testnet. That is what stops a Clasp that
-  predates Xahau, which ignores `ledger`, from applying your transaction to the
-  XRP Ledger, where the same address holds real XRP: the XRP Ledger refuses any
-  transaction that carries Xahau's number. A `NetworkID` you wrote that isn't
-  your network's is rejected `unsupported_tx` before any window opens, the same
-  code Clasp gives it.
-- **Check the echo.** Without the SDK, or with an old Clasp, a request that
-  names Xahau can be answered for the XRP Ledger. A site must see
-  `ledger: "xahau"` come back before it believes the request was for Xahau.
+  out (21337 on mainnet, 21338 on testnet), so a Clasp that predates Xahau can
+  never apply it to the XRP Ledger. A `NetworkID` you wrote that isn't your
+  network's is rejected `unsupported_tx` before any window opens.
 - **Any Xahau transaction type is signed exactly as you send it:** `SetHook`,
-  `Invoke`, `ClaimReward`, `URIToken*`, `Remit`, and the rest. Clasp shows every
-  field first, explains hooks in words, and previews what the hooks on the
-  receiving account would do. A Xahau request may be up to 1 MiB of JSON, against
-  64 KiB for the XRP Ledger, because a `SetHook` carries compiled code. What it
-  refuses is only what Xahau couldn't take as written: a transaction type or
-  field Xahau doesn't know (there is no `Batch` on Xahau), a `Fee` that isn't
-  whole drops, a value it can't encode, a signature already in the request, or
-  memos the ledger would refuse. All answer `unsupported_tx`.
-- **The fee is the wallet's, up to 2 XAH.** Clasp prices a Xahau transaction
-  with the ledger's own quote, hooks included. If that is more than 2 XAH, a big
-  `SetHook` for one, the request is refused unsigned (`unsupported_tx`, "The
-  network fee for this is more than the 2 XAH Clasp signs on its own. Nothing was
-  signed."). A `Fee` you write yourself is kept, shown to the person as yours, and
-  signed as set.
+  `Invoke`, `ClaimReward`, `URIToken*`, `Remit` and the rest. Clasp shows every
+  field first, explains hooks in words, and previews what the receiving account's
+  hooks would do. A request may be up to 1 MiB of JSON (the XRP Ledger's limit is
+  64 KiB), because a `SetHook` carries compiled code. What it refuses is only what
+  Xahau couldn't take as written: a type or field Xahau doesn't know (there is no
+  `Batch` on Xahau), a `Fee` that isn't whole drops, a value it can't encode, a
+  signature already in the request, or memos the ledger would refuse. All answer
+  `unsupported_tx`.
+- **The fee is the wallet's, up to 2 XAH.** Clasp prices a Xahau transaction with
+  the ledger's own quote, hooks included. If that is more than 2 XAH, the request
+  is refused unsigned (`unsupported_tx`). A `Fee` you write is kept, shown as
+  yours, and signed as set.
 - **`sign` hands back a blob for a Xahau node.** `tx_blob` carries Xahau's
-  `NetworkID`, so submit it to a Xahau server, not an XRP Ledger one (which
-  refuses it). If Clasp filled `LastLedgerSequence`, it expires a few ledgers
-  after the signature.
-- **The wallet needs a Xahau account.** An address Xahau has never seen has
-  nothing to sign with. Clasp says so inside its own window, signs nothing, and
-  does not answer your page: your promise waits until the person closes the
-  window (`user_rejected`) or `timeoutMs` passes. If you would rather not make
-  someone wait on that, read the account from a Xahau node first (`account_info`
-  answers `actNotFound` for an address that isn't open yet) and tell them to get
-  XAH. An account opens when it receives at least 1 XAH. If Xahau itself can't
-  be reached when the request arrives, you get `network_unavailable` instead.
-- **Test on Xahau testnet.** To open an account with test XAH, in Clasp open
-  Settings, tick "Show test networks" under Advanced, and choose Testnet under
-  "Xahau network". Then, under "Hooks on this wallet (Xahau)", open "Developer
-  tools (testnet)" and press "Get test XAH". Or ask the faucet for any address
-  yourself: `POST https://xahau-test.net/accounts` with the JSON body
+  `NetworkID`, so submit it to a Xahau server; an XRP Ledger one refuses it.
+- **The wallet needs an open Xahau account.** An account opens when it receives
+  at least 1 XAH. If the person's address isn't open, Clasp says so inside its own
+  window and signs nothing; once they have funded it, they press Approve again
+  in the same window and the request goes through. Your promise stays pending
+  meanwhile, until they finish, close the window (`user_rejected`) or `timeoutMs`
+  passes. If you would rather not make someone wait, read the account from a
+  Xahau node first (`account_info` answers `actNotFound` for an address that
+  isn't open) and tell them to get XAH. If Xahau can't be reached at all you get
+  `network_unavailable`.
+- **Test funds on Xahau testnet.** In Clasp, open Settings, tick "Show test
+  networks" under Advanced, choose Testnet under "Xahau network", then under
+  "Hooks on this wallet (Xahau)" open "Developer tools (testnet)" and press "Get
+  test XAH". Or ask the faucet for any address:
+  `POST https://xahau-test.net/accounts` with the JSON body
   `{"destination": "r…"}`.
 
-## After a timeout
+## Any XRPL wallet
 
-`timeoutMs` (five minutes by default) ends your wait, not the person's. When it
-passes, your promise rejects with `timeout`, but the Clasp window may still be
-open, and it doesn't know you gave up. If someone approves there now, the
-transaction is still signed and, for `signAndSubmit`, sent, and your page is not
-told. So after a `timeout`, check the ledger for the account's recent
-transactions before you ask again, or one approval may become two payments. The
-message says so for `signAndSubmit` and `evmSignAndSubmit`; for a sign-in or a
-signature it says only that an approval now won't reach your page, since there is
-no transaction to look for. A `timeout` where the window never answered at all is
-nearly always your own `Cross-Origin-Opener-Policy` header (see below), and
-nothing was sent.
+Clasp is one wallet that speaks [BYOW](https://github.com/byow-protocol/byow)
+("bring your own wallet"), an open protocol: a site integrates it once and any
+wallet that speaks it works, with no wallet list and no code per wallet. If you
+would rather not depend on one wallet's SDK, build to BYOW. A BYOW site that
+knows only a wallet's domain reaches Clasp at `claspwallet.com`, which Clasp
+answers through `https://claspwallet.com/.well-known/byow`. It covers the XRP
+Ledger and Xahau, not the XRPL EVM. The specification, the reference code and the
+conformance checker are in the BYOW repository; none of it needs this package.
+
+## Sign in on two ledgers with one touch
+
+```ts
+import { ClaspConnect } from "clasp-connect";
+
+const clasp = new ClaspConnect({ network: "testnet" });
+const both = await clasp.connect({ challenge: crypto.randomUUID(), evm: {} });
+// both.address is the XRP Ledger address (and Xahau's: the same r…).
+// both.evm is { address, chainId, network } on the XRPL EVM, EIP-55 checksummed.
+```
+
+`connect` with `evm: {}` shares the XRPL EVM address in the same window, with the
+same touch. `evm.network` defaults to the request's `network`. It works with
+Xahau too: `connect({ ledger: "xahau", evm: {} })`. A Clasp that predates the
+field (before 0.4.0) answers without `evm`, so ask with `evmConnect` then, which
+is a second window and so a second click.
+
+**The proof does not cover the `evm` address.** It is signed by the wallet's key,
+doesn't name a ledger, and says nothing about the EVM address: the same key signs
+for the XRP Ledger and Xahau, so a proof from either proves the same thing. If your
+server has to trust the EVM address, ask for a SIWE message through
+`evmPersonalSign` and verify that signature. If it needs to know which ledger a
+sign-in was for, put the ledger in the challenge.
+
+## XRPL EVM without wagmi
+
+```ts
+import { ClaspConnect, type EvmHex } from "clasp-connect";
+
+const clasp = new ClaspConnect();
+const network = "testnet";
+const evm = await clasp.evmConnect({ network });
+
+// messageHex is personal_sign params[0] verbatim: the message as hex bytes.
+const hex = (s: string) =>
+  ("0x" + [...new TextEncoder().encode(s)].map((b) => b.toString(16).padStart(2, "0")).join("")) as EvmHex;
+const { signature } = await clasp.evmPersonalSign({ network, address: evm.address, messageHex: hex("Hello from my dapp") });
+
+// eth_sendTransaction, minus every field the wallet fills itself.
+const sent = await clasp.evmSignAndSubmit({
+  network,
+  address: evm.address,
+  tx: { to: "0x0000000000000000000000000000000000000001", value: "0xde0b6b3a7640000" }, // hex wei
+});
+```
+
+The EVM methods take their `network` on every call (the client's default network
+is for the XRP Ledger and Xahau methods). `evmSignTypedData({ network, address,
+typedDataJson })` signs EIP-712 data; `typedDataJson` is `eth_signTypedData_v4`
+params[1] verbatim, a JSON string.
+
+## When it doesn't work
+
+1. **Nothing happens, then a `timeout` that names `Cross-Origin-Opener-Policy`.**
+   Your page sends `Cross-Origin-Opener-Policy: same-origin`, which cuts it off
+   from the Clasp window it opens. Send `same-origin-allow-popups` (or no header)
+   on the page that calls Clasp. Since 0.6.0 the SDK reads your page's own headers
+   when the window closes or stays silent for 20 seconds before it ever says it
+   is ready, and says so in words; wagmi shows the same words as `-32002`. If your
+   page's headers can't be read (a strict `connect-src`, a server that refuses
+   `HEAD`), you get the older answer, `user_rejected` for a window that closed or
+   a hedged `timeout`. Only your page's header matters: Clasp's side is handled.
+2. **`popup_blocked`.** The call didn't start in a click. Call Clasp straight from
+   the click handler with no `await` before it: fetch whatever you need (a
+   challenge, a nonce) beforehand. Once a request has finished, the Clasp window
+   lingers for about a minute so a follow-up request fired without a click (the
+   classic approve, then deposit) navigates the same window instead of opening a
+   blocked one. Never call `close()` on it, and don't tidy that away.
+3. **A Xahau request that never seems to answer.** The person's Xahau account
+   isn't open yet. The window says so and waits for them; see [Xahau](#xahau).
+4. **A `timeout` after the window did answer.** `timeoutMs` (five minutes by
+   default) ends your wait, not the person's. The Clasp window may still be open,
+   and an approval there now is still signed and, for `signAndSubmit`, sent, and
+   your page is not told. After a `timeout`, check the ledger for the account's
+   recent transactions before you ask again, or one approval may become two
+   payments. (For a sign-in or a signature there is no transaction to look for.)
+5. **A balance of zero, or an account that "isn't theirs".** You pointed at a
+   different wallet URL. See [The wallet URL is a constant](#the-wallet-url-is-a-constant).
 
 ## Errors
 
@@ -234,11 +453,11 @@ transaction may still apply, so look the hash up before asking again.
 ```ts
 import { ClaspConnect, ClaspError } from "clasp-connect";
 
-const clasp = new ClaspConnect();
-const tx = { TransactionType: "Payment", Destination: "r…", Amount: "1000000" };
+const clasp = new ClaspConnect({ network: "testnet" });
+const tx = { TransactionType: "Payment", Destination: "rEzuT5Grm7tyFYP4QqX58pcvfCaJjKzcnG", Amount: "1000000" };
 
 try {
-  await clasp.signAndSubmit({ network: "testnet", tx });
+  await clasp.signAndSubmit({ tx });
 } catch (e) {
   if (!(e instanceof ClaspError)) throw e;
   if (e.code === "user_rejected") {
@@ -255,75 +474,88 @@ try {
 | `code` | When |
 |---|---|
 | `user_rejected` | The person declined, or closed the window (the SDK raises this when the window disappears). Never retry it: they already answered. |
-| `unsupported_tx` | The XRP Ledger or Xahau can't take the request as written (a transaction type or field it doesn't know, a value it can't encode), a signature is already in it, memos the ledger would refuse, or a `byow/sign-in` memo. On Xahau, also a `NetworkID` that isn't the network's (the SDK raises this one itself, before any window opens) and a fee above the 2 XAH Clasp signs. On XRPL EVM: structure only (a malformed shape, or a field the wallet fills). Arbitrary calldata is never this. |
+| `unsupported_tx` | The XRP Ledger or Xahau can't take the request as written (a transaction type or field it doesn't know, a value it can't encode), a signature is already in it, memos the ledger would refuse, or a `byow/sign-in` memo. On Xahau, also a `NetworkID` that isn't the network's, a fee above the 2 XAH Clasp signs, and an answer with no `ledger: "xahau"` echo (the SDK raises those itself, before a window opens or when the answer arrives). On XRPL EVM: structure only (a malformed shape, or a field the wallet fills). Arbitrary calldata is never this. |
 | `unsupported_message` | A sign-in message whose domain isn't your site's host (port included), one that is sign-in-shaped but malformed, or a message over 8 KiB. Binary bytes are not this: they show as hex and stay signable. |
 | `wrong_wallet` | No wallet under the touched passkey has the address you pinned (`address`, or `tx.Account`). Nothing was signed, and the message names no address. |
 | `network_unavailable` | You asked for mainnet and this copy of Clasp has it switched off (claspwallet.com has it on, and testnet is never refused), or a Xahau request arrived and Clasp couldn't reach Xahau. |
 | `tx_failed` | The ledger applied it with a failing result, or the EVM receipt reverted. The fee was spent. |
 | `not_confirmed` | It expired without validating on the XRP Ledger or Xahau, or an EVM broadcast is uncertain. The message says what may still land. |
-| `bad_request` | A malformed request that never reached a review: the wrong shape, a `ledger` that isn't `"xrpl"` or `"xahau"`, a Xahau request with no `network`, something the browser can't copy into the window (a function, a framework's reactive proxy), a `walletUrl` that isn't https, or a call made where there is no page (server-side rendering). |
-| `timeout` | Your `timeoutMs` passed. See "After a timeout". |
+| `bad_request` | A malformed request that never reached a review: the wrong shape, a `ledger` that isn't `"xrpl"` or `"xahau"`, a Xahau request with no `network`, a `network` option that isn't `"mainnet"` or `"testnet"`, something the browser can't copy into the window (a function, a framework's reactive proxy), a `walletUrl` that isn't https, or a call made where there is no page (server-side rendering). |
+| `timeout` | Your `timeoutMs` passed, or your page's COOP header cut it off from the window (the message names it). See [When it doesn't work](#when-it-doesnt-work). |
 | `busy` | This client already has a request in flight. One at a time per instance. |
 | `popup_blocked` | The browser blocked the window: the call didn't start in a click handler. |
+| `malformed` | `SignInError`, from `verifySignIn`: what was sent isn't a Clasp sign-in (a field is missing, the wrong shape, or not an ed25519 key). |
+| `origin_mismatch` | `SignInError`: the proof was made for another site, so its origin is not one of the origins you allowed. |
+| `bad_signature` | `SignInError`: the signature doesn't match. It was forged, tampered with, or made for another challenge. |
+| `address_mismatch` | `SignInError`: the key is genuine but is not the address the page named. |
 
-## ⚠️ The wallet URL is a constant
+Through wagmi, the same codes arrive as EIP-1193 numbers: `4001` user rejected or
+closed the window, `4100` not connected or an account mismatch, `4200`
+unsupported, `4901` wrong chain, `4902` unrecognized chain on switch, `-32602`
+malformed params, `-32002` popup blocked, timed out, busy or not confirmed (viem
+shows its canned text for `4001`, so only a real user "no" may wear that code),
+`-32003` failed transaction, `-32603` internal.
 
-`https://claspwallet.com` is the only wallet host that exists. A Clasp
-passkey is welded to that hostname (the WebAuthn rpID), so a different host
-is not a mirror or a staging copy — it is a **different wallet holding none
-of the user's money**, and it fails silently: the user sees a valid-looking
-account with a zero balance. This is why `claspConnector()` has no URL
-option at all, and why `new ClaspConnect()` takes none either: it reaches
-`https://claspwallet.com`. A `walletUrl` option still exists, for local
-development and tests only; it must be an https URL, or http on localhost, and a
-site should never set it. Never proxy, never mirror, never "self-host" the wallet.
+## Reference
 
-## Integrator notes
+**Methods**, on `ClaspConnect` (one request in flight per instance; each opens the
+Clasp window; none can be called on a server, where each rejects `bad_request`
+and leaves the instance usable):
 
-- **COOP:** if your site sends `Cross-Origin-Opener-Policy: same-origin`,
-  the browser severs the popup's channel and every request times out (the
-  timeout message says so). Use `same-origin-allow-popups` or the default.
-- **Persistence:** the connector stores only `{ address, chainId }` in your
-  origin's storage — no secrets exist outside the wallet, and the wallet
-  itself keeps no session. Disconnect is local by construction.
-- **Gas and nonces are wallet-estimated.** The connector silently drops
-  `gas`, `gasPrice`, `maxFeePerGas`, `maxPriorityFeePerGas`, `nonce` and
-  `type` from `eth_sendTransaction` — the wallet always estimates itself.
-  On the wire those fields are refused outright: a site never controls the
-  fee a user pays.
-- **`eth_sendTransaction` resolves at broadcast** with the transaction
-  hash — the same contract as MetaMask — and your app confirms with its own
-  receipt wait (wagmi's `useWaitForTransactionReceipt` works unchanged).
-- **Chained requests reuse the window.** After a request finishes, the
-  Clasp window lingers briefly instead of closing, so a follow-up request
-  fired from an async continuation (the classic approve → deposit shape)
-  navigates the same window rather than opening a new one — which popup
-  blockers would refuse outside a click. Fire sequential writes freely; if
-  the user has closed the window, a non-gesture request surfaces `-32002`
-  ("browser blocked the Clasp window") and your retry button covers it.
+| Method | Resolves to |
+|---|---|
+| `connect({ network?, ledger?, challenge?, evm? })` | `{ address, publicKey, network, ledger?, proof?, evm? }`. `proof` only if you sent a `challenge` (1 to 256 printable ASCII characters); `evm` only if you asked. |
+| `signAndSubmit({ network?, ledger?, address?, tx })` | `{ hash, engineResult: "tesSUCCESS", ledger? }`. Any other result rejects. |
+| `sign({ network?, ledger?, address?, tx })` | `{ tx_blob, hash, ledger? }`. Signed, not sent. |
+| `evmConnect({ network? })` | `{ address, chainId, network }`, EIP-55 checksummed, on chain 1440000 (mainnet) or 1449000 (testnet). |
+| `evmPersonalSign({ network, address, messageHex })` | `{ signature }`: 65 bytes, ECDSA, ERC-191. |
+| `evmSignAndSubmit({ network, address, tx: { to, value?, data? } })` | `{ hash }` at **broadcast**, not at the receipt: wait for your own receipt. |
+| `evmSignTypedData({ network, address, typedDataJson })` | `{ signature }` over the EIP-712 struct hash. |
 
-## Method table
+`address`, when you pass it, pins the account: the approving passkey must derive
+exactly that address or nothing is signed (`wrong_wallet`). `new ClaspConnect({
+network?, timeoutMs? })`: `timeoutMs` defaults to five minutes, because a person
+is reading a review at the other end of it, so don't shorten it to a network
+timeout. `ClaspConnect` also takes `walletUrl`, for local development only (below).
 
-| Bucket | Methods | Behaviour |
-|---|---|---|
-| Local | `eth_accounts`, `eth_chainId`, `eth_requestAccounts`, `net_version`, `wallet_switchEthereumChain` | Answered from the connector's session — never a round-trip. (The EVM account is chain-independent, so a switch is honestly local; an unrecognized chain is `4902`.) |
-| Popup | `personal_sign`, `eth_sendTransaction`, `eth_signTypedData_v4` | Open the Clasp popup: full review, fresh passkey touch. Transactions render at the deepest tier that resolves — decoded operation, verified-ABI decode, or raw bytes behind a warning — and typed data renders as its own structured field tree. Malformed transactions fail fast with `4200` before any popup opens (not `-32602` — viem retries that as `wallet_sendTransaction`). |
-| Forwarded | `eth_call`, `eth_getBalance`, `eth_estimateGas`, `eth_getLogs`, receipts/blocks/fees | Plain JSON-RPC to your configured chain's RPC, from your page (your CSP governs). Normal wagmi reads never come this way — they use your `transports`. |
-| Refused (`4200`) | `eth_sign`, `eth_signTypedData` (v1) / `_v3`, `eth_signTransaction`, `wallet_sendCalls`, everything unknown | `eth_sign` is blind signing and stays dead; v1/v3 typed data point at v4. Never `-32601` (viem would silently retry). |
+**On the EVM wire**, `tx` carries `to`, `value` and `data` and nothing else. Gas,
+nonce, chain id and `from` belong to the wallet, and supplying one is refused.
+The wagmi connector drops them for you. A sign-in message has to name the host
+that's asking, byte for byte, port included, or the wallet refuses it.
 
-Error codes through wagmi: `4001` user rejected / closed the window, `4100` not
-connected / account mismatch, `4200` unsupported, `4901` wrong chain,
-`4902` unrecognized chain on switch, `-32602` malformed params, `-32002`
-popup blocked / timed out / busy / not confirmed (viem shows its canned
-text for `4001`, so only a real user "no" may wear that code), `-32003`
-failed transaction, `-32603` internal.
+**What wagmi's EIP-1193 calls do**, through `clasp-connect/wagmi`:
+
+| Answered | Methods |
+|---|---|
+| Locally, never opens a window | `eth_accounts`, `eth_chainId`, `eth_requestAccounts`, `net_version`, `wallet_switchEthereumChain` (the account is chain-independent; an unrecognized chain is `4902`) |
+| In the Clasp window: full review, fresh touch | `personal_sign`, `eth_sendTransaction`, `eth_signTypedData_v4`. Malformed transactions fail fast with `4200` before any window opens. |
+| Forwarded to your chain's RPC, from your page (your CSP governs) | `eth_call`, `eth_getBalance`, `eth_estimateGas`, `eth_getLogs`, receipts, blocks and fees. Normal wagmi reads never come this way: they use your `transports`. |
+| Refused with `4200` | `eth_sign`, `eth_signTypedData` (v1) and `_v3`, `eth_signTransaction`, `wallet_sendCalls`, everything unknown. Never `-32601`, which viem would silently retry. |
+
+The connector stores only `{ address, chainId }` in your origin's storage
+(`clasp-connect.v1.evm`): nothing secret exists outside the wallet, and
+disconnecting is local by construction. `reconnect`, `isAuthorized` and
+`getProvider` never open a window.
+
+### The wallet URL is a constant
+
+`https://claspwallet.com` is the only wallet host that exists. A Clasp passkey is
+welded to that hostname (the WebAuthn rpID), so a different host is not a mirror
+or a staging copy: it is a **different wallet holding none of the user's money**,
+and it fails silently, with a valid-looking account at zero. That is why
+`claspConnector()` has no URL option and `new ClaspConnect()` needs none. A
+`walletUrl` option still exists for local development and tests only: an https
+URL, or http on localhost. A site should never set it. Never proxy, mirror or
+"self-host" the wallet.
 
 ## Source and issues
 
-This repository is a copy of the SDK from Clasp's main repository, where it
-is built and tested beside the wallet. The copy is replaced on every sync, so
-open an [issue](https://github.com/claspwallet/clasp-connect/issues) rather
-than a pull request. Report a security problem
+What changed in each release is in [CHANGELOG.md](./CHANGELOG.md).
+
+This repository is a copy of the SDK from Clasp's main repository, where it is
+built and tested beside the wallet. The copy is replaced on every sync, so open
+an [issue](https://github.com/claspwallet/clasp-connect/issues) rather than a
+pull request. Report a security problem
 [privately](https://github.com/claspwallet/clasp-connect/security/advisories/new),
 never in a public issue.
 
@@ -331,5 +563,5 @@ never in a public issue.
 npm install && npm test && npm run build
 ```
 
-MIT — see [LICENSE](./LICENSE). The full guide, with the parts that bite, is
-at [claspwallet.com/developers](https://claspwallet.com/developers).
+MIT, see [LICENSE](./LICENSE). The guide, with what the user sees and the parts
+that bite, is at [claspwallet.com/developers](https://claspwallet.com/developers).

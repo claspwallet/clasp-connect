@@ -1,0 +1,155 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Clasp in one HTML file</title>
+  <style>
+    :root {
+      color-scheme: light dark;
+      --bg: #fbfaf8;
+      --ink: #1b1a19;
+      --dim: #6a6660;
+      --line: #dcd8d1;
+      --panel: #ffffff;
+      --accent: #1b1a19;
+      --on-accent: #fbfaf8;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: #141312;
+        --ink: #f1eee9;
+        --dim: #a29d95;
+        --line: #34312d;
+        --panel: #1c1b19;
+        --accent: #f1eee9;
+        --on-accent: #141312;
+      }
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      background: var(--bg);
+      color: var(--ink);
+      font: 16px/1.55 system-ui, -apple-system, "Segoe UI", sans-serif;
+    }
+    main { max-width: 38rem; margin: 0 auto; padding: 2.5rem 1.25rem 4rem; }
+    h1 { margin: 0 0 .5rem; font-size: 1.6rem; line-height: 1.2; }
+    h2 { margin: 2rem 0 .25rem; font-size: 1.05rem; }
+    p { margin: .5rem 0; }
+    .dim { color: var(--dim); }
+    .chip {
+      display: inline-block; padding: .05rem .55rem; border: 1px solid var(--line);
+      border-radius: 999px; font-size: .8rem; color: var(--dim); vertical-align: .1em;
+    }
+    .row { display: flex; flex-wrap: wrap; gap: .6rem; margin: .8rem 0; }
+    button {
+      min-height: 2.75rem; padding: .55rem 1rem; border: 1px solid var(--line);
+      border-radius: .5rem; background: var(--panel); color: var(--ink);
+      font: inherit; font-weight: 600; cursor: pointer;
+    }
+    button:hover { border-color: var(--dim); }
+    button.primary { background: var(--accent); color: var(--on-accent); border-color: var(--accent); }
+    button:focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; }
+    pre {
+      margin: .6rem 0 0; padding: .9rem 1rem; overflow-x: auto; min-height: 5rem;
+      border: 1px solid var(--line); border-radius: .5rem; background: var(--panel);
+      font: .85rem/1.55 ui-monospace, SFMono-Regular, Menlo, monospace;
+      white-space: pre-wrap; overflow-wrap: anywhere;
+    }
+    code { font: .88em ui-monospace, SFMono-Regular, Menlo, monospace; }
+    a { color: inherit; }
+    footer { margin-top: 2.5rem; font-size: .9rem; }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>Clasp in one HTML file</h1>
+    <p>
+      No build, no framework: this page imports <code>clasp-connect</code> straight
+      from a CDN. Everything here runs on testnet, which is play money
+      <span class="chip">testnet</span>
+    </p>
+    <p class="dim">
+      Each button opens the Clasp window, where you review the request and touch your
+      passkey. To try the payment you need test XRP: in Clasp, open Settings, tick
+      "Show test networks" under Advanced, and choose Testnet.
+    </p>
+
+    <h2>XRP Ledger</h2>
+    <div class="row">
+      <button id="connect" class="primary">Connect</button>
+      <button id="signin">Sign in with a challenge</button>
+      <button id="pay">Pay 1 test XRP</button>
+    </div>
+    <p class="dim">
+      Here the page makes up the challenge, so the proof only shows what Clasp returns.
+      On a real site your server issues it and checks the proof with
+      <code>verifySignIn</code> (see "Verify on your server" in the README).
+    </p>
+
+    <h2>Xahau</h2>
+    <div class="row">
+      <button id="xahau">Connect on Xahau</button>
+    </div>
+
+    <h2>What Clasp answered</h2>
+    <pre id="log" role="status" aria-live="polite">Nothing yet. Press a button.</pre>
+
+    <footer class="dim">
+      The whole example is this file. Serve it from any static host (it must not be
+      opened as a <code>file://</code> page), and never send
+      <code>Cross-Origin-Opener-Policy: same-origin</code> with it.
+    </footer>
+  </main>
+
+  <script type="module">
+    // Pinned to a version on purpose; bump it when you upgrade.
+    import { ClaspConnect, ClaspError } from "https://esm.sh/clasp-connect@0.6.0";
+
+    // "testnet" is play money. This one line decides it for every call below.
+    const clasp = new ClaspConnect({ network: "testnet" });
+
+    const DESTINATION = "rEzuT5Grm7tyFYP4QqX58pcvfCaJjKzcnG";
+    const log = document.getElementById("log");
+    let account; // the address from the last connect, so a payment pins it
+
+    function show(title, value) {
+      log.textContent = title + "\n" + JSON.stringify(value, null, 2);
+    }
+
+    // The browser only opens the Clasp window inside a click, so each handler calls
+    // Clasp straight away: `call()` runs before anything is awaited.
+    async function run(title, call) {
+      try {
+        show(title + "...", "Waiting for the Clasp window");
+        show(title, await call());
+      } catch (e) {
+        show(title + " failed", e instanceof ClaspError ? { code: e.code, message: e.message } : String(e));
+      }
+    }
+
+    document.getElementById("connect").onclick = () =>
+      run("connect", async () => {
+        const result = await clasp.connect();
+        account = result.address;
+        return result;
+      });
+
+    document.getElementById("signin").onclick = () =>
+      run("sign in", () => clasp.connect({ challenge: crypto.randomUUID() }));
+
+    document.getElementById("pay").onclick = () =>
+      run("payment", async () => {
+        const paid = await clasp.signAndSubmit({
+          ...(account ? { address: account } : {}), // pins the payment to the account you connected
+          tx: { TransactionType: "Payment", Destination: DESTINATION, Amount: "1000000" }, // 1 XRP, in drops
+        });
+        return { ...paid, explorer: "https://testnet.xrpl.org/transactions/" + paid.hash };
+      });
+
+    document.getElementById("xahau").onclick = () =>
+      run("xahau connect", () => clasp.connect({ ledger: "xahau" }));
+  </script>
+</body>
+</html>

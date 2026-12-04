@@ -1,0 +1,11 @@
+{
+  "name": "clasp-connect-example-html",
+  "private": true,
+  "description": "Clasp in one HTML file: no build, no framework.",
+  "scripts": {
+    "start": "npx --yes serve ."
+  },
+  "dependencies": {
+    "clasp-connect": "file:../.."
+  }
+}
