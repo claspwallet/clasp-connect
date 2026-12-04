@@ -1,7 +1,7 @@
 {
   "name": "clasp-connect",
-  "version": "0.4.0",
-  "description": "Dapp SDK for the Clasp wallet — XRPL popup signing and an XRPL EVM wagmi connector. Zero runtime dependencies.",
+  "version": "0.5.0",
+  "description": "Dapp SDK for the Clasp wallet: sign in, sign and send on the XRP Ledger, Xahau and XRPL EVM, plus a wagmi connector. Zero runtime dependencies.",
   "type": "module",
   "license": "MIT",
   "repository": {
@@ -29,8 +29,19 @@
     },
     "./package.json": "./package.json"
   },
+  "typesVersions": {
+    "*": {
+      "wagmi": [
+        "dist/wagmi.d.ts"
+      ],
+      "rainbowkit": [
+        "dist/rainbowkit.d.ts"
+      ]
+    }
+  },
   "files": [
-    "dist"
+    "dist",
+    "CHANGELOG.md"
   ],
   "sideEffects": false,
   "engines": {
@@ -67,6 +78,7 @@
   "keywords": [
     "xrpl",
     "xrpl-evm",
+    "xahau",
     "wallet",
     "passkey",
     "wagmi",

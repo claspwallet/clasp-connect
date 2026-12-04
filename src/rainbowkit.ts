@@ -13,7 +13,20 @@ import { claspConnector, type ClaspConnectorOptions } from "./wagmi.js";
 
 export type ClaspWalletOptions = ClaspConnectorOptions;
 
-export function claspWallet(options: ClaspWalletOptions = {}) {
+/**
+ * What RainbowKit hands a wallet when it builds the list: it calls `claspWallet(params)`
+ * with its own `{ projectId, walletConnectParameters, … }`, and Clasp reads nothing from
+ * it. It is named here so `claspWallet` is assignable to RainbowKit's `CreateWalletFn`,
+ * which is what `wallets: [claspWallet]` needs: a parameter whose properties are all
+ * optional, like `ClaspWalletOptions`, is refused for sharing none with RainbowKit's.
+ * It stays a closed shape, so `claspWallet({ timeoutMs: "slow" })` is still a type error.
+ */
+type RainbowKitCreateWalletParams = {
+  projectId?: string;
+  walletConnectParameters?: unknown;
+};
+
+export function claspWallet(options: ClaspWalletOptions | RainbowKitCreateWalletParams = {}) {
   return {
     id: "clasp",
     name: "Clasp",
@@ -30,7 +43,7 @@ export function claspWallet(options: ClaspWalletOptions = {}) {
     // to their createConnector without importing their type.
     createConnector: (walletDetails: object): CreateConnectorFn =>
       ((config) => ({
-        ...claspConnector(options)(config),
+        ...claspConnector(options as ClaspWalletOptions)(config),
         ...(walletDetails as Record<string, unknown>),
       })) as CreateConnectorFn,
   };

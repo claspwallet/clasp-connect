@@ -1,0 +1,105 @@
+# Changelog
+
+What changed in each release of `clasp-connect`. Dates are when the version
+reached npm. The newest release is first.
+
+## 0.5.0 — unreleased
+
+### Added
+
+- **Xahau.** `connect`, `signAndSubmit` and `sign` take `ledger?: "xrpl" | "xahau"`
+  and echo it on the result when it was sent. The address and key are the same
+  on both ledgers, `network` still picks testnet or mainnet, any Xahau
+  transaction type is signable (`SetHook`, `Invoke`, `ClaimReward`, `URIToken*`,
+  `Remit`, ...), and a Xahau request may be up to 1 MiB of JSON (64 KiB for the
+  XRP Ledger).
+- **A Xahau `signAndSubmit` or `sign` must name its `network`**, and the types
+  say so: without it the call doesn't compile (an XRP Ledger call is typed as it
+  was in 0.4.0). The SDK writes Xahau's NetworkID (21337 on mainnet, 21338 on
+  testnet) into the transaction when it is absent, so a Clasp that predates
+  Xahau can't apply it to the XRP Ledger. A NetworkID that isn't the network's is
+  rejected `unsupported_tx`, and a request with no `network` is rejected
+  `bad_request`, both before any window opens.
+- A `ledger` that isn't `"xrpl"` or `"xahau"` is rejected `bad_request` before any
+  window opens, on all three methods.
+- `walletUrl` is optional. `new ClaspConnect()` reaches `https://claspwallet.com`;
+  passing that URL still works. When given, it must be an https URL, or http on
+  localhost, and anything else throws a `ClaspError` (`bad_request`) that says so.
+- Exports: the types `ClaspLedger` and `ClaspNetwork`, and `validLedger`.
+
+### Changed
+
+- A `timeout` after the Clasp window answered now says the window may still be
+  open and that an approval there won't reach the page. For `signAndSubmit` and
+  `evmSignAndSubmit` it also says the transaction can still be sent, and to check
+  the ledger before trying again.
+- `ClaspError.engineResult` keeps ledger result codes up to 67 characters long
+  (it dropped any longer than 43).
+
+### Fixed
+
+- `clasp-connect/rainbowkit`: `claspWallet` is assignable to RainbowKit's
+  `CreateWalletFn`, so the documented `wallets: [claspWallet]` compiles under
+  `strict`. In 0.4.0 it was a type error (TS2322).
+- `clasp-connect/wagmi` and `clasp-connect/rainbowkit` resolve under
+  `moduleResolution: "node"` (`typesVersions`), as well as `bundler` and `node16`.
+- A request the browser can't copy into the Clasp window (a function in `tx`, a
+  framework's reactive proxy) rejects `bad_request`, before the window opens,
+  instead of leaving the window waiting. A `postMessage` that fails for any
+  other reason rejects the same way instead of hanging.
+- Called with no window (server-side rendering), every method rejects
+  `bad_request`. Before, it threw a `ReferenceError` that also left the instance
+  reporting `busy`.
+- A Xahau request with no transaction (`tx` missing, null or an array) rejects
+  instead of throwing, and a `NetworkID` that isn't a number is refused with a
+  message that says so.
+
+### Docs
+
+- README and [claspwallet.com/developers](https://claspwallet.com/developers):
+  Xahau (the required `network`, the NetworkID, the fee limit, what `sign`
+  returns, getting test XAH, a wallet with no Xahau account), signing in on two
+  ledgers with one touch, the vanilla `ClaspError` codes, and what to do after a
+  `timeout`.
+- Every TypeScript sample in the README and on /developers is now type-checked
+  against the built declarations as part of the test run.
+
+### Unchanged
+
+- The wagmi connector and the RainbowKit descriptor behave exactly as in 0.4.0.
+  Only the type of `claspWallet`'s parameter widened.
+
+## 0.4.0 — 2026-11-13
+
+- `sign`: the same review and touch as `signAndSubmit`, but the signed transaction
+  (`tx_blob`) comes back to your site and nothing is sent.
+- Dual sign-in: `connect({ evm: {} })` shares the XRPL EVM address on the same
+  screen with the same touch, and the answer carries it as `evm`.
+- A failed `signAndSubmit` that reached the network carries `ClaspError.hash` and,
+  when the ledger gave one, `ClaspError.engineResult`.
+- The XRP Ledger signs any transaction you send, exactly as sent (`XrplTxRequest`,
+  `XrplMemo`). `WhitelistedPayment` and `WhitelistedTrustSet` are gone;
+  `WhitelistedTx` stays as a deprecated alias of `XrplTxRequest`.
+
+## 0.3.1 — 2026-08-07
+
+- The SDK no longer closes the Clasp window, so a request fired without a click
+  (approve, then supply) can reuse it.
+- The wagmi connector maps `timeout`, `busy` and `popup_blocked` to `-32002`
+  instead of `4001`, which viem replaces with its own "User rejected the request."
+
+## 0.3.0 — 2026-08-07
+
+- XRPL EVM: `evmSignTypedData` and `eth_signTypedData_v4`.
+- The wagmi connector answers `wallet_switchEthereumChain` itself (`4902` for a
+  chain Clasp doesn't serve).
+- `evmSignAndSubmit` carries arbitrary calldata, reviewed in tiers.
+  `WhitelistedEvmTx` is now `EvmTxFields`.
+- New exports: `EVM_CALLDATA_MAX_BYTES`, `EVM_TYPED_DATA_MAX_BYTES` and
+  `validTypedDataJson`.
+- Peer range: `@wagmi/core` `^2.9.0 || ^3.0.0` (was `^2.9.0`).
+
+## 0.2.0 — 2026-07-31
+
+First release: the vanilla SDK for the XRP Ledger and XRPL EVM, and the wagmi
+connector and RainbowKit descriptor for XRPL EVM.

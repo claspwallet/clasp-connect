@@ -6,13 +6,31 @@
  * claspWallet() must satisfy their shape without depending on their package.
  */
 import { describe, expect, it } from "vitest";
-import type { Wallet, WalletDetailsParams } from "@rainbow-me/rainbowkit";
+import type { Wallet, WalletDetailsParams, WalletList } from "@rainbow-me/rainbowkit";
 import { claspWallet } from "./rainbowkit";
 
 // The compile-time pin: if RainbowKit's Wallet shape drifts away from the
 // descriptor, typecheck fails here rather than in an integrator's app.
 const rkCompat: Wallet = claspWallet();
 void rkCompat;
+
+// The pin that matters to an integrator: `wallets: [claspWallet]` is how the README, and
+// RainbowKit's own docs, add a wallet. RainbowKit does not export its `CreateWalletFn`,
+// but `wallets` is an array of it. A parameter type that shares no property with what
+// RainbowKit passes is refused here (TS2322; that was 0.4.0), and `wallets: [claspWallet]`
+// then fails to compile under `strict`.
+type CreateWalletFn = WalletList[number]["wallets"][number];
+const create: CreateWalletFn = claspWallet;
+const list: WalletList = [{ groupName: "Recommended", wallets: [claspWallet] }];
+void create;
+void list;
+
+// And it stays typed for the one option it has.
+claspWallet({ timeoutMs: 60_000 });
+// @ts-expect-error timeoutMs is a number
+claspWallet({ timeoutMs: "slow" });
+// @ts-expect-error there is no such option: the wallet URL is deliberately not one
+claspWallet({ walletUrl: "https://example.com" });
 
 describe("claspWallet", () => {
   it("is a website wallet: installed, named, waxed", () => {
@@ -22,6 +40,11 @@ describe("claspWallet", () => {
     expect(w.name).toBe("Clasp");
     expect(w.iconBackground).toBe("#CE1A56");
     expect(w.iconUrl).toBe("https://claspwallet.com/icon.svg");
+  });
+
+  it("accepts what RainbowKit passes it, and reads nothing from it", () => {
+    const w = claspWallet({ projectId: "abc", walletConnectParameters: { metadata: { name: "x" } } });
+    expect(w.id).toBe("clasp");
   });
 
   it("carries RainbowKit's walletDetails through to the connector", () => {

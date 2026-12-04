@@ -12,6 +12,25 @@ export const CLASP_PROTOCOL_VERSION = 1 as const;
 
 export type ClaspNetwork = "testnet" | "mainnet";
 
+/**
+ * Which XRPL-family ledger an XRPL-style request is for. Absent means `"xrpl"`: every
+ * request written before Xahau existed keeps its meaning. `"xahau"` is Xahau (NetworkID
+ * 21337 on mainnet, 21338 on testnet): the same `r…` address and the same key, a different
+ * ledger with its own balances and its own transaction types (hooks). `network` stays
+ * `"testnet" | "mainnet"` and says which of that ledger's two networks.
+ *
+ * It rides on `connect`, `sign_and_submit` and `sign` only; the EVM methods have no ledger
+ * to name. A wallet that predates the field ignores it and answers for the XRP Ledger, so a
+ * site that asks for `"xahau"` must check the answer echoes `ledger: "xahau"` before it
+ * believes the request was for Xahau.
+ */
+export type ClaspLedger = "xrpl" | "xahau";
+
+/** `ledger`: absent, or one of the two. Anything else is a malformed request. */
+export function validLedger(x: unknown): x is ClaspLedger | undefined {
+  return x === undefined || x === "xrpl" || x === "xahau";
+}
+
 export type ClaspErrorCode =
   | "user_rejected"
   | "unsupported_tx"
@@ -42,6 +61,8 @@ export type ClaspError = {
 
 export type ConnectParams = {
   network?: ClaspNetwork;
+  /** Which ledger the address is shared for. Absent = the XRP Ledger. The address is the same on both. */
+  ledger?: ClaspLedger;
   /** ≤256 printable ASCII chars; presence requests an ownership proof. */
   challenge?: string;
   /**
@@ -56,6 +77,8 @@ export type ConnectResult = {
   address: string;
   publicKey: string;
   network: ClaspNetwork;
+  /** Echoes the request's `ledger` when it carried one. A wallet that predates Xahau never sends it. */
+  ledger?: ClaspLedger;
   proof?: { payload: string; signature: string };
   /** Present when the request carried `evm`. EIP-55 checksummed, like `evmConnect`'s. */
   evm?: EvmConnectResult;
@@ -82,17 +105,52 @@ export type XrplTxRequest = { TransactionType: string; [field: string]: unknown 
 /** @deprecated Since 2026-11-11 Clasp signs any transaction. Use `XrplTxRequest`. */
 export type WhitelistedTx = XrplTxRequest;
 
-export type SignAndSubmitParams = {
-  network?: ClaspNetwork;
-  /**
-   * If present, the approving passkey must derive exactly this address. A
-   * `tx.Account` is the same pin, and the two must agree.
-   */
-  address?: string;
-  tx: XrplTxRequest;
-};
+/**
+ * A signing request, for the XRP Ledger or for Xahau. Two shapes, told apart by `ledger`:
+ *
+ *  - the XRP Ledger (`ledger` absent or `"xrpl"`): `network` is optional, and absent means
+ *    the wallet's default (mainnet on claspwallet.com);
+ *  - Xahau (`ledger: "xahau"`): **`network` is required.** The SDK refuses a Xahau request
+ *    that names none (`bad_request`), and writes Xahau's NetworkID into `tx` when the site
+ *    left it out (21337 mainnet, 21338 testnet), so a wallet that predates Xahau, which
+ *    ignores `ledger`, can never apply the transaction to the XRP Ledger. A `NetworkID`
+ *    the site wrote must be that number, or the SDK refuses it (`unsupported_tx`, before
+ *    any window opens). The wallet itself, spoken to without the SDK, falls back to its
+ *    default Xahau network for a request that names none.
+ *
+ * A Xahau request is signed over Xahau's own definitions (any Xahau transaction type,
+ * hooks included), priced by Xahau's hook-aware fee, and submitted to Xahau.
+ */
+export type SignAndSubmitParams =
+  | {
+      network?: ClaspNetwork;
+      /** Absent = the XRP Ledger. */
+      ledger?: "xrpl";
+      /**
+       * If present, the approving passkey must derive exactly this address. A
+       * `tx.Account` is the same pin, and the two must agree.
+       */
+      address?: string;
+      tx: XrplTxRequest;
+    }
+  | {
+      /** Required for Xahau: which of Xahau's two networks (NetworkID 21337 mainnet, 21338 testnet). */
+      network: ClaspNetwork;
+      ledger: "xahau";
+      /**
+       * If present, the approving passkey must derive exactly this address. A
+       * `tx.Account` is the same pin, and the two must agree.
+       */
+      address?: string;
+      tx: XrplTxRequest;
+    };
 
-export type SignAndSubmitResult = { hash: string; engineResult: "tesSUCCESS" };
+export type SignAndSubmitResult = {
+  hash: string;
+  engineResult: "tesSUCCESS";
+  /** Echoes the request's `ledger` when it carried one. */
+  ledger?: ClaspLedger;
+};
 
 /**
  * `sign`: the same request as `sign_and_submit`, and the same review and touch,
@@ -103,7 +161,12 @@ export type SignAndSubmitResult = { hash: string; engineResult: "tesSUCCESS" };
  */
 export type SignParams = SignAndSubmitParams;
 
-export type SignResult = { tx_blob: string; hash: string };
+export type SignResult = {
+  tx_blob: string;
+  hash: string;
+  /** Echoes the request's `ledger` when it carried one. */
+  ledger?: ClaspLedger;
+};
 
 /* ---------- envelopes ---------- */
 
@@ -188,6 +251,12 @@ const SIGNATURE_FIELDS: readonly string[] = ["SigningPubKey", "TxnSignature", "S
 
 /** Far above any real transaction (a Batch of eight is a few KB): a bound on what a review has to draw. */
 const MAX_TX_JSON_CHARS = 64 * 1024;
+/**
+ * Xahau's bound. A SetHook carries compiled WebAssembly as hex (a hook of 32 KB is 64 KiB of
+ * JSON by itself, and one SetHook may install several), so the XRP Ledger's bound would refuse
+ * the very transactions hook builders send. Still a bound on what a review has to draw.
+ */
+export const MAX_TX_JSON_CHARS_XAHAU = 1024 * 1024;
 const MAX_TX_DEPTH = 12;
 
 function depthWithin(v: unknown, max: number, depth = 0): boolean {
@@ -291,9 +360,11 @@ export type TxValidation =
  *
  * Whether the XRP Ledger can encode the request at all is checked by the popup,
  * which carries the codec (`checkSignable`, components/connect/dapp-tx.ts). This
- * file has no dependencies, so it checks structure only.
+ * file has no dependencies, so it checks structure only. `ledger` moves only the size
+ * bound: a Xahau hook install carries compiled code. For Xahau the popup checks the
+ * request against the ledger's own definitions (lib/connect/xahau-request.ts).
  */
-export function validateTx(input: unknown): TxValidation {
+export function validateTx(input: unknown, ledger: ClaspLedger = "xrpl"): TxValidation {
   if (!isRecord(input)) return { ok: false, reason: "tx must be an object" };
   const type = input.TransactionType;
   if (typeof type !== "string" || !TX_TYPE_RE.test(type)) {
@@ -308,7 +379,8 @@ export function validateTx(input: unknown): TxValidation {
   } catch {
     return { ok: false, reason: "tx must be plain JSON" };
   }
-  if (json.length > MAX_TX_JSON_CHARS) return { ok: false, reason: "tx is too large to show for review" };
+  const maxChars = ledger === "xahau" ? MAX_TX_JSON_CHARS_XAHAU : MAX_TX_JSON_CHARS;
+  if (json.length > maxChars) return { ok: false, reason: "tx is too large to show for review" };
   if (!depthWithin(input, MAX_TX_DEPTH)) return { ok: false, reason: "tx is nested too deeply to show for review" };
   if ("Memos" in input) {
     const problem = memosProblem(input.Memos);

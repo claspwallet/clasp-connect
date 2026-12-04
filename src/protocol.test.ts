@@ -1,6 +1,7 @@
 import { encode } from "ripple-binary-codec";
 import { describe, expect, it } from "vitest";
 import {
+  MAX_TX_JSON_CHARS_XAHAU,
   MEMOS_MAX_BYTES,
   CLASP_EVM_CHAIN_IDS,
   evmNetworkForChainId,
@@ -14,6 +15,7 @@ import {
   validConnectEvm,
   validEvmAddressShape,
   validEvmMessageHex,
+  validLedger,
   validTypedDataJson,
 } from "./protocol";
 
@@ -226,6 +228,60 @@ describe("validateTx — open signing", () => {
     let deep: unknown = "leaf";
     for (let i = 0; i < 14; i++) deep = { deep };
     expect(validateTx({ TransactionType: "Payment", Nested: deep })).toEqual({
+      ok: false,
+      reason: "tx is nested too deeply to show for review",
+    });
+  });
+});
+
+describe("the ledger a request names (Xahau)", () => {
+  it("accepts an absent ledger and the two names, and nothing else", () => {
+    expect(validLedger(undefined)).toBe(true);
+    expect(validLedger("xrpl")).toBe(true);
+    expect(validLedger("xahau")).toBe(true);
+    for (const bad of ["Xahau", "XRPL", "evm", "", null, 0, 21337, {}, ["xahau"]]) {
+      expect(validLedger(bad), JSON.stringify(bad)).toBe(false);
+    }
+  });
+
+  it("is an addition: a request without it is the XRP Ledger's, byte for byte as before", () => {
+    const tx = { TransactionType: "Payment", Destination: DEST, Amount: "1" };
+    expect(validateTx(tx)).toEqual({ ok: true, tx });
+    expect(validateTx(tx, "xrpl")).toEqual({ ok: true, tx });
+    expect(validateTx(tx, "xahau")).toEqual({ ok: true, tx });
+    expect(
+      isClaspRequest({ clasp: "request", v: 1, id: "a", method: "connect", params: { network: "testnet", ledger: "xahau" } }),
+    ).toBe(true);
+  });
+
+  it("holds a Xahau request to a bigger size than the XRP Ledger's, because a hook install carries compiled code", () => {
+    const setHook = {
+      TransactionType: "SetHook",
+      Hooks: [{ Hook: { CreateCode: "AB".repeat(40_000), HookOn: "0".repeat(64) } }],
+    };
+    // 80 KB of hex: far past the XRP Ledger's bound, well inside Xahau's.
+    expect(validateTx(setHook)).toEqual({ ok: false, reason: "tx is too large to show for review" });
+    expect(validateTx(setHook, "xahau").ok).toBe(true);
+    const huge = { TransactionType: "SetHook", Hooks: [{ Hook: { CreateCode: "AB".repeat(MAX_TX_JSON_CHARS_XAHAU) } }] };
+    expect(validateTx(huge, "xahau")).toEqual({ ok: false, reason: "tx is too large to show for review" });
+  });
+
+  it("keeps every other refusal on the Xahau side: a signature, a sign-in memo, deep nesting", () => {
+    const sign = { TransactionType: "Payment", Destination: DEST, Amount: "1", TxnSignature: "AB" };
+    expect(validateTx(sign, "xahau")).toEqual({
+      ok: false,
+      reason: '"TxnSignature" is part of a signature, which a site never supplies',
+    });
+    const signIn = {
+      TransactionType: "Payment",
+      Destination: DEST,
+      Amount: "1",
+      Memos: [{ Memo: { MemoType: "62796F772F7369676E2D696E", MemoData: "AB" } }],
+    };
+    expect(validateTx(signIn, "xahau").ok).toBe(false);
+    let deep: unknown = "leaf";
+    for (let i = 0; i < 14; i++) deep = { deep };
+    expect(validateTx({ TransactionType: "Invoke", Nested: deep }, "xahau")).toEqual({
       ok: false,
       reason: "tx is nested too deeply to show for review",
     });
