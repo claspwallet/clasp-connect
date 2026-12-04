@@ -22,6 +22,10 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: ${{ matrix.node }}
+      # package-lock.json is written by npm 11, and Node 20.19 bundles npm 10, which reads the
+      # optional peers in it differently and calls the lock out of sync. npm 12 (release.yml's)
+      # doesn't run on Node 20, so this job installs with npm 11, which runs on both.
+      - run: npm install -g npm@11.6.2
       - run: npm ci --ignore-scripts
       - run: npm test
       - run: npm run build
