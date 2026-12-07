@@ -8,7 +8,7 @@
  * Importing their type here would drag wagmi(react) + react-query into
  * every consumer's type graph for zero runtime benefit.
  */
-import type { CreateConnectorFn } from "@wagmi/core";
+import type { CreateConnectorFn } from "./wagmi-types.js";
 import { claspConnector, type ClaspConnectorOptions } from "./wagmi.js";
 
 export type ClaspWalletOptions = ClaspConnectorOptions;

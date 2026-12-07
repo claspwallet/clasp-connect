@@ -3,6 +3,17 @@
 What changed in each release of `clasp-connect`. Dates are when the version
 reached npm. The newest release is first.
 
+## 0.6.1 — 2026-12-07
+### Fixed
+
+- **wagmi 3: `claspConnector()` and `claspWallet` carry wagmi's types again.**
+  npm installs wagmi 3's `@wagmi/core` inside `wagmi`, where clasp-connect
+  could not see it, so in a clean wagmi 3 project the connector was `any`: it
+  worked, but TypeScript checked nothing about it. Its type now comes from
+  `wagmi` when the app has it, and from `@wagmi/core` when that is all the app
+  has. Checked in clean wagmi 3, wagmi 2 and `@wagmi/core`-only projects, with
+  and without `skipLibCheck`; nothing changes at runtime.
+
 ## 0.6.0 — 2026-12-04
 ### Added
 

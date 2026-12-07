@@ -19,7 +19,7 @@
  *  4. Gas, nonce and fee fields are wallet-estimated: the connector discards
  *     them in translation, and the wire refuses them from any other caller.
  */
-import type { CreateConnectorFn } from "@wagmi/core";
+import type { CreateConnectorFn } from "./wagmi-types.js";
 import type { Address, Chain } from "viem";
 import { ClaspConnect, ClaspError } from "./index.js";
 import {
