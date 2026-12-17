@@ -27,9 +27,13 @@ import {
 import { ledgerRefusal, pinXahauNetwork } from "./xahau.js";
 
 export class ClaspError extends Error {
-  /** The signed transaction's hash, when a failed `signAndSubmit` reached the network. */
+  /** The signed transaction's hash, when a failed `signAndSubmit` or `evmSignAndSubmit` may have reached the network. */
   readonly hash?: string;
-  /** The ledger's result code, when a `signAndSubmit` failed with one (e.g. `tecUNFUNDED_PAYMENT`). */
+  /**
+   * The ledger's own code, when it gave one: the result of a `signAndSubmit` that failed
+   * (`tx_failed`, e.g. `tecUNFUNDED_PAYMENT`), or why it wouldn't take one before its time ran out
+   * (`not_confirmed`, e.g. `terNO_RIPPLE`).
+   */
   readonly engineResult?: string;
 
   constructor(
@@ -47,7 +51,8 @@ export class ClaspError extends Error {
   }
 }
 
-const HASH_RE = /^[0-9A-F]{64}$/i;
+/** A transaction's hash: bare on the XRP Ledger and Xahau, `0x` on XRPL EVM. */
+const HASH_RE = /^(0x)?[0-9A-F]{64}$/i;
 /** A ledger result code: `tec…`, `tef…`, and so on. Long enough for every code either ledger has. */
 const ENGINE_RESULT_RE = /^te[cflmrs][A-Z_]{1,64}$/;
 
@@ -81,10 +86,35 @@ export type ClaspConnectOptions = {
   network?: ClaspNetwork;
 };
 
+/** The size the Clasp window is drawn for. */
+const POPUP_WIDTH = 420;
+const POPUP_HEIGHT = 680;
+
+/**
+ * The window opens over the middle of the page that asked, a little above centre, rather than
+ * wherever the browser last put one. Only a hint: a phone or a browser that opens windows as tabs
+ * ignores all of it, and a page whose own place can't be read asks for the size alone.
+ */
+function popupFeatures(): string {
+  const size = `width=${POPUP_WIDTH},height=${POPUP_HEIGHT},popup=yes`;
+  const { screenX, screenY, outerWidth, outerHeight } = window;
+  if (![screenX, screenY, outerWidth, outerHeight].every(Number.isFinite) || outerWidth < POPUP_WIDTH) return size;
+  const left = Math.round(screenX + (outerWidth - POPUP_WIDTH) / 2);
+  const top = Math.round(screenY + Math.max(0, outerHeight - POPUP_HEIGHT) * 0.4);
+  return `${size},left=${left},top=${top}`;
+}
+
 /** How long the Clasp window gets to say `ready` before the page looks into why it hasn't. */
 const READY_CHECK_MS = 20_000;
 /** How long the page's own header check may take before it is given up on. */
 const COOP_CHECK_MS = 3_000;
+/** How long a window's last message may take to arrive after the window is seen closed. */
+const LAST_WORD_MS = 300;
+/** How long the window gets to say what became of a request this page has stopped waiting for. */
+const CANCEL_ANSWER_MS = 1_000;
+const DEFAULT_TIMEOUT_MS = 300_000;
+/** The longest a browser's timer can wait, about 25 days. One set for longer fires at once. */
+const MAX_TIMEOUT_MS = 2 ** 31 - 1;
 
 /**
  * The page's own `Cross-Origin-Opener-Policy: same-origin` cuts the Clasp window off from it:
@@ -148,12 +178,16 @@ async function pageCutsOffPopups(): Promise<boolean> {
   }
 }
 
-/** The browser blocked the window. With no click behind the call, say so: that is the usual cause. */
+/**
+ * The browser blocked the window. With no click behind the call, that is the usual cause and the
+ * developer's to fix. With one, it is the person's: pop-ups are off for this site, or the page is
+ * open inside another app (X, Telegram, Discord), whose built-in browser opens no windows at all.
+ */
 function popupBlockedMessage(): string {
   const noClick = typeof navigator !== "undefined" && navigator.userActivation?.isActive === false;
   return noClick
-    ? "The browser blocked the Clasp window because the call didn't come straight from a click. Call Clasp directly inside the click handler, with no await before it."
-    : "The browser blocked the Clasp window — call from a click handler.";
+    ? "The browser blocked the Clasp window because the call didn't come straight from a click. Call Clasp directly inside the click handler, with no await before it. A follow-up request with no click of its own only works while the Clasp window is still open."
+    : "The browser blocked the Clasp window. Allow pop-ups for this site and try again. If this page is open inside another app, open it in Safari or Chrome first.";
 }
 
 function isRecord(x: unknown): x is Record<string, unknown> {
@@ -201,11 +235,12 @@ function walletOriginOf(walletUrl: unknown): string {
 }
 
 /**
- * The wait ended after the window answered, but the window may still be open, and an
- * approval there now still goes ahead. This page has stopped listening, so it would never
- * hear about it. For a request that sends, that is the one that matters: the transaction
- * can still land, so the sentence says to check the ledger. The others (a sign-in, a
- * signature handed back) only lose their answer, and a ledger check would mislead.
+ * The wait ended, the window was asked to drop the request, and it didn't say that it had: a wallet
+ * that predates the question, or a tab the phone has put to sleep. So it may still be open, and an
+ * approval there now may still go ahead with nobody here to hear of it. For a request that sends,
+ * that is the one that matters: the transaction can still land, so the sentence says to check the
+ * ledger. The others (a sign-in, a signature handed back) only lose their answer, and a ledger
+ * check would mislead.
  */
 function timeoutAfterReady(method: ClaspRequest["method"]): string {
   const head = "Timed out waiting for approval. The Clasp window may still be open";
@@ -241,7 +276,9 @@ export class ClaspConnect {
     const origin = walletOriginOf(opts.walletUrl ?? DEFAULT_WALLET_URL);
     this.walletOrigin = origin;
     this.popupUrl = `${origin}/connect/`;
-    this.timeoutMs = opts.timeoutMs ?? 300_000;
+    // `Infinity` is "wait as long as it takes"; what isn't a length of time at all is the default.
+    const { timeoutMs = DEFAULT_TIMEOUT_MS } = opts;
+    this.timeoutMs = timeoutMs > 0 ? Math.min(timeoutMs, MAX_TIMEOUT_MS) : DEFAULT_TIMEOUT_MS;
     if (opts.network !== undefined && opts.network !== "mainnet" && opts.network !== "testnet") {
       throw new ClaspError(
         "bad_request",
@@ -323,6 +360,16 @@ export class ClaspConnect {
         ),
       );
     }
+    // A sandboxed frame, or a file opened from disk. Clasp answers only a site it can name, so the
+    // window would open and stay silent.
+    if (window.origin === "null") {
+      return Promise.reject(
+        new ClaspError(
+          "bad_request",
+          "This page has no address of its own (a sandboxed frame, or a file opened from disk), so Clasp can't tell which site is asking. Serve it from a web server, or let the frame keep its origin (allow-same-origin).",
+        ),
+      );
+    }
     if (this.busy) {
       return Promise.reject(
         new ClaspError("busy", "Another Clasp request is already in flight."),
@@ -350,7 +397,8 @@ export class ClaspConnect {
       let closePoll: number | undefined = undefined;
       let deadline: number | undefined = undefined;
       let readyCheck: number | undefined = undefined;
-      // True while the page's own headers are being read (see `askWhyNoReady`).
+      // True once the window is seen closed and the reason is being settled: the page's own
+      // headers are being read (see `askWhyNoReady`), or its last message is being waited for.
       let looking = false;
 
       const cleanup = () => {
@@ -361,9 +409,9 @@ export class ClaspConnect {
         this.busy = false;
         // Deliberately NOT popup.close(): the window owns its own lifecycle.
         // Closing it here killed a window that could be mid-signature (the
-        // deadline path), and it broke request chaining — the popup lingers
-        // after finishing precisely so a follow-up request can REUSE it by
-        // name, because window.open on an existing named window is a
+        // deadline path), and it broke request chaining — a finished popup
+        // waits a few seconds before it closes itself precisely so a
+        // follow-up request can REUSE it by name, because window.open on an existing named window is a
         // navigation, which popup blockers permit, while creating a fresh
         // window outside a click is blocked (approve → supply, the shape
         // every lending dapp fires from an async continuation).
@@ -394,7 +442,11 @@ export class ClaspConnect {
 
       const onMessage = (e: MessageEvent) => {
         if (e.origin !== this.walletOrigin) return;
-        if (e.source !== popup) return;
+        // What a window posts as it closes (a transaction already on its way) can arrive with
+        // no source: Safari and Firefox have let go of the window by then. It still comes from
+        // the wallet's origin, and it only counts for this request's own random id (below).
+        const lastWord = e.source === null && isClaspResponse(e.data);
+        if (e.source !== popup && !lastWord) return;
         if (isClaspReady(e.data)) {
           gotReady = true;
           if (!sent && popup) {
@@ -413,24 +465,38 @@ export class ClaspConnect {
         if (isClaspResponse(e.data) && e.data.id === id) {
           const msg = e.data;
           if (msg.ok) finish(() => resolve(msg.result));
-          else finish(() => reject(new ClaspError(msg.error.code, msg.error.message, msg.error)));
+          else {
+            const { code = "bad_request", message = "The Clasp window's answer couldn't be read.", ...more } = msg.error ?? {};
+            finish(() => reject(new ClaspError(code, message, more)));
+          }
         }
       };
 
       window.addEventListener("message", onMessage);
 
-      popup = window.open(this.popupUrl, this.windowName, "width=420,height=680,popup=yes");
+      try {
+        popup = window.open(this.popupUrl, this.windowName, popupFeatures());
+      } catch {
+        popup = null; // some apps' built-in browsers throw where a browser answers null
+      }
       if (!popup) {
         finish(() => reject(new ClaspError("popup_blocked", popupBlockedMessage())));
         return;
       }
+      // A follow-up request reuses the window that is already open, which may be behind this page.
+      popup.focus?.();
 
       const userRejected = () =>
         finish(() => reject(new ClaspError("user_rejected", "The Clasp window was closed.")));
       closePoll = window.setInterval(() => {
         if (!popup?.closed || settled || looking) return;
-        // Closed after it answered: the person's own hand.
-        if (gotReady) return userRejected();
+        // Closed after it answered: the person's own hand. Not said at once, because the
+        // window's last message may still be on its way, and it can say otherwise.
+        if (gotReady) {
+          looking = true;
+          window.setTimeout(userRejected, LAST_WORD_MS);
+          return;
+        }
         // Closed before it ever answered: the person, or this page's own COOP, which makes
         // the browser report the window closed from the start. Only the header says which.
         askWhyNoReady(userRejected);
@@ -443,12 +509,18 @@ export class ClaspConnect {
         askWhyNoReady(() => {});
       }, READY_CHECK_MS);
 
-      deadline = window.setTimeout(() => {
+      const gaveUp = () =>
         finish(() =>
-          reject(
-            new ClaspError("timeout", gotReady ? timeoutAfterReady(method) : COOP_HINT_MESSAGE),
-          ),
+          reject(new ClaspError("timeout", gotReady ? timeoutAfterReady(method) : COOP_HINT_MESSAGE)),
         );
+      deadline = window.setTimeout(() => {
+        if (!sent || !popup || popup.closed) return gaveUp();
+        // Once this page reports a failure its visitor may try again, so an approval in the old
+        // window must not go through behind it. The window answers for the last time: nothing was
+        // signed and it can't be now, or it is already on its way, with the hash to look up.
+        looking = true;
+        popup.postMessage({ clasp: "cancel", v: 1, id }, this.walletOrigin);
+        window.setTimeout(gaveUp, CANCEL_ANSWER_MS);
       }, this.timeoutMs);
     });
   }

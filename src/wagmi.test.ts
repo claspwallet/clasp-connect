@@ -496,10 +496,8 @@ describe("toProviderError — the whole table", () => {
       expect(mapped.code).not.toBe(-32601);
     });
   }
-  it("popup_blocked tells the user what to do", () => {
-    expect(toProviderError(new ClaspError("popup_blocked", "x")).message).toContain(
-      "Allow popups",
-    );
+  it("popup_blocked passes on the SDK's words, which say whose it is to fix", () => {
+    expect(toProviderError(new ClaspError("popup_blocked", "Allow pop-ups for this site")).message).toBe("Allow pop-ups for this site");
   });
   it("unknown errors become -32603 and ClaspProviderError passes through", () => {
     expect(toProviderError(new Error("boom")).code).toBe(-32603);

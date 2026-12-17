@@ -72,7 +72,7 @@ const DEVELOPER_SAMPLES: Record<
   "DevReact.tsx": { tsx: ["PROVIDER", "HOOK", "SIGN_IN"] },
   "DevWagmi.tsx": { tsx: ["WAGMI_CONFIG", "CONNECT_HOOK"], typescript: ["RAINBOWKIT", "USAGE"] },
   "DevVerify.tsx": { typescript: ["PAGE", "SERVER"] },
-  "DevByow.tsx": {},
+  "DevByow.tsx": { other: ["INSTALL_BYOW"] },
   "DevVanilla.tsx": {
     together: ["CLIENT", "XRPL", "XAHAU", "DUAL", "EVM", "TYPED", "ERRORS"],
   },

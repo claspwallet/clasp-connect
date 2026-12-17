@@ -61,8 +61,16 @@ the ledger and resolves only on `tesSUCCESS`. To sign without sending, call
 signature expires a few ledgers later.
 
 Clasp signs any transaction you send, exactly as sent, and fills only what you
-leave out: `Account`, `Sequence`, `Fee` and `LastLedgerSequence`. A fee you set
-is shown to the person as yours. See [Reference](#reference).
+leave out: `Account`, `Sequence`, `Fee` and `LastLedgerSequence`. Leave those
+four out unless you need them: a person takes a minute to read, and a
+`LastLedgerSequence` you filled in may pass while they do (nothing is signed
+then, and the error says so). A fee you set is shown to the person as yours. A
+payment's amount may be written `Amount` or `DeliverMax`. See
+[Reference](#reference).
+
+A new wallet has no account on the XRP Ledger until it receives at least 1 XRP.
+If the person's has none, Clasp says so in its own window and signs nothing; once
+they have some, they press Approve again in the same window.
 
 ## React
 
@@ -111,8 +119,8 @@ fails rejects (catch it) and also lands in `error`.
   `window` while rendering.
 - **The address is remembered** in your origin's `localStorage`
   (`clasp-connect.v1.xrpl`: address, public key, network and ledger, never a key
-  or a proof) and restored on reload without opening a window; its `network` is the
-  one it was connected with, not re-checked against the provider's. `disconnect()`
+  or a proof) and restored on reload without opening a window. A provider that names
+  a `network` shows only an address connected on that network. `disconnect()`
   forgets it. The wallet keeps no session, so a restored address is a hint about
   who was connected, not proof of who is: to know, [verify on your server](#verify-on-your-server).
 - **Sign in with a challenge from your server.** Fetch the challenge before the
@@ -227,12 +235,14 @@ route reads the cookie, clears it and checks the proof. The page:
 import { ClaspConnect } from "clasp-connect";
 
 const clasp = new ClaspConnect({ network: "testnet" });
+const fresh = async (): Promise<string> => (await (await fetch("/api/challenge")).json()).challenge;
 // Before any click: the popup may only open from one, with nothing awaited first.
-const { challenge } = await (await fetch("/api/challenge")).json();
+let challenge = await fresh();
 
 document.querySelector("button")!.onclick = async () => {
   const result = await clasp.connect({ challenge }); // the proof comes back in the result
-  await fetch("/api/login", { method: "POST", body: JSON.stringify(result) });
+  const login = await fetch("/api/login", { method: "POST", body: JSON.stringify(result) });
+  if (!login.ok) challenge = await fresh(); // a challenge works once: the next click needs its own
 };
 ```
 
@@ -247,7 +257,9 @@ const COOKIE = "clasp_challenge";
 
 export function challenge(): Response {
   const nonce = crypto.randomUUID();
-  const cookie = `${COOKIE}=${nonce}; HttpOnly; Secure; SameSite=Strict; Path=/; Max-Age=300`;
+  // An hour, because the page asks for it as it loads. On http://localhost Safari drops a Secure
+  // cookie, so leave `Secure` out (here and below) while you develop there.
+  const cookie = `${COOKIE}=${nonce}; HttpOnly; Secure; SameSite=Strict; Path=/; Max-Age=3600`;
   return Response.json({ challenge: nonce }, { headers: { "Set-Cookie": cookie } });
 }
 
@@ -283,8 +295,8 @@ lives.
   Ed25519 and imports no `node:` module at load. Node 20 prints one
   "ExperimentalWarning: The Ed25519 Web Crypto API" line the first time. Bun and
   edge runtimes haven't been tried, so none is claimed.
-- A bad `origin` option (not a URL) is your configuration's fault and throws a
-  plain `TypeError`, not a `SignInError`.
+- A bad `origin` option (not a URL), or a challenge that begins with a number and a
+  colon, is your server's fault and throws a plain `TypeError`, not a `SignInError`.
 
 ## Xahau
 
@@ -362,6 +374,7 @@ knows only a wallet's domain reaches Clasp at `claspwallet.com`, which Clasp
 answers through `https://claspwallet.com/.well-known/byow`. It covers the XRP
 Ledger and Xahau, not the XRPL EVM. The specification, the reference code and the
 conformance checker are in the BYOW repository; none of it needs this package.
+BYOW's SDK is its own package: `npm i byow-protocol`.
 
 ## Sign in on two ledgers with one touch
 
@@ -427,28 +440,34 @@ params[1] verbatim, a JSON string.
    a hedged `timeout`. Only your page's header matters: Clasp's side is handled.
 2. **`popup_blocked`.** The call didn't start in a click. Call Clasp straight from
    the click handler with no `await` before it: fetch whatever you need (a
-   challenge, a nonce) beforehand. Once a request has finished, the Clasp window
-   lingers for about a minute so a follow-up request fired without a click (the
-   classic approve, then deposit) navigates the same window instead of opening a
-   blocked one. Never call `close()` on it, and don't tidy that away.
-3. **A Xahau request that never seems to answer.** The person's Xahau account
-   isn't open yet. The window says so and waits for them; see [Xahau](#xahau).
+   challenge, a nonce) beforehand. After a success the Clasp window closes by
+   itself, two and a half seconds later (eight after an XRPL EVM transaction,
+   whose receipt your site waits for). Until then a follow-up request fired
+   without a click (the classic approve, then deposit) navigates the same window
+   instead of opening a blocked one; later than that, it needs a click. Never
+   call `close()` on it, and don't tidy that away.
+3. **A request that never seems to answer.** The person's account isn't open yet,
+   on the XRP Ledger or on Xahau. The window says so and waits for them: your
+   promise stays pending until they have funded it and approved, closed the window
+   or run into `timeoutMs`. To spare them the wait, ask a node first:
+   `account_info` answers `actNotFound` for an address that isn't open.
 4. **A `timeout` after the window did answer.** `timeoutMs` (five minutes by
-   default) ends your wait, not the person's. The Clasp window may still be open,
-   and an approval there now is still signed and, for `signAndSubmit`, sent, and
-   your page is not told. After a `timeout`, check the ledger for the account's
-   recent transactions before you ask again, or one approval may become two
-   payments. (For a sign-in or a signature there is no transaction to look for.)
+   default) ended your wait. The SDK then tells the window to drop the request, so
+   nobody can approve something your page has given up on, and the message says that
+   nothing was signed. If the transaction was already on its way you get
+   `not_confirmed` with its `hash` instead. Only a window that doesn't answer (a
+   phone that put its tab to sleep) leaves it open: the message then says an approval
+   there may still go ahead, so check the ledger before you ask again.
 5. **A balance of zero, or an account that "isn't theirs".** You pointed at a
    different wallet URL. See [The wallet URL is a constant](#the-wallet-url-is-a-constant).
 
 ## Errors
 
 Every failure rejects with a `ClaspError`: `e.code` is one of the codes below,
-and `e.message` is in words you can show. A `signAndSubmit` that reached the
-network and then failed also carries `e.hash` (`tx_failed` and `not_confirmed`)
-and `e.engineResult` (`tx_failed`, e.g. `tecUNFUNDED_PAYMENT`). An unconfirmed
-transaction may still apply, so look the hash up before asking again.
+and `e.message` is in words you can show. A `signAndSubmit` that was signed and
+then failed also carries `e.hash`, and `e.engineResult` when the ledger gave a
+code (e.g. `tecUNFUNDED_PAYMENT`). An unconfirmed transaction may still apply, so
+look the hash up before asking again.
 
 ```ts
 import { ClaspConnect, ClaspError } from "clasp-connect";
@@ -462,9 +481,9 @@ try {
   if (!(e instanceof ClaspError)) throw e;
   if (e.code === "user_rejected") {
     // The person said no, or closed the window. Nothing was sent.
-  } else if (e.hash) {
-    // It reached the network. Look the hash up before asking again.
-    console.log(e.code, e.hash, e.engineResult);
+  } else if (e.code === "not_confirmed") {
+    // Signed, and not validated. Look the hash up before asking again.
+    console.log(e.hash, e.engineResult, e.message);
   } else {
     console.log(e.code, e.message);
   }
@@ -473,17 +492,17 @@ try {
 
 | `code` | When |
 |---|---|
-| `user_rejected` | The person declined, or closed the window (the SDK raises this when the window disappears). Never retry it: they already answered. |
-| `unsupported_tx` | The XRP Ledger or Xahau can't take the request as written (a transaction type or field it doesn't know, a value it can't encode), a signature is already in it, memos the ledger would refuse, or a `byow/sign-in` memo. On Xahau, also a `NetworkID` that isn't the network's, a fee above the 2 XAH Clasp signs, and an answer with no `ledger: "xahau"` echo (the SDK raises those itself, before a window opens or when the answer arrives). On XRPL EVM: structure only (a malformed shape, or a field the wallet fills). Arbitrary calldata is never this. |
+| `user_rejected` | The person declined, or closed the window before anything was signed (the SDK raises this when the window disappears). Never retry it: they already answered. |
+| `unsupported_tx` | The XRP Ledger or Xahau can't take the request as written (a transaction type or field it doesn't know, a value it can't encode), the `LastLedgerSequence` you wrote passed while the person was reading, a signature is already in it, memos the ledger would refuse, or a `byow/sign-in` memo. On Xahau, also a `NetworkID` that isn't the network's, a fee above the 2 XAH Clasp signs, and an answer with no `ledger: "xahau"` echo (the SDK raises those itself, before a window opens or when the answer arrives). On XRPL EVM: structure only (a malformed shape, or a field the wallet fills). Arbitrary calldata is never this. |
 | `unsupported_message` | A sign-in message whose domain isn't your site's host (port included), one that is sign-in-shaped but malformed, or a message over 8 KiB. Binary bytes are not this: they show as hex and stay signable. |
 | `wrong_wallet` | No wallet under the touched passkey has the address you pinned (`address`, or `tx.Account`). Nothing was signed, and the message names no address. |
 | `network_unavailable` | You asked for mainnet and this copy of Clasp has it switched off (claspwallet.com has it on, and testnet is never refused), or a Xahau request arrived and Clasp couldn't reach Xahau. |
-| `tx_failed` | The ledger applied it with a failing result, or the EVM receipt reverted. The fee was spent. |
-| `not_confirmed` | It expired without validating on the XRP Ledger or Xahau, or an EVM broadcast is uncertain. The message says what may still land. |
-| `bad_request` | A malformed request that never reached a review: the wrong shape, a `ledger` that isn't `"xrpl"` or `"xahau"`, a Xahau request with no `network`, a `network` option that isn't `"mainnet"` or `"testnet"`, something the browser can't copy into the window (a function, a framework's reactive proxy), a `walletUrl` that isn't https, or a call made where there is no page (server-side rendering). |
-| `timeout` | Your `timeoutMs` passed, or your page's COOP header cut it off from the window (the message names it). See [When it doesn't work](#when-it-doesnt-work). |
+| `tx_failed` | It failed for certain. With an `engineResult`, that is the ledger's reason: a `tec` code was applied and cost the fee, any other cost nothing. Without one, nothing was sent: Clasp couldn't prepare or sign it, or no server would take it. On XRPL EVM, the network refused the broadcast (a revert shows in your own receipt). |
+| `not_confirmed` | It was signed and has not validated. Either its time ran out on the XRP Ledger or Xahau (the message says it did not go through, which Clasp says only once the ledger proves it, and `engineResult` says why the ledger wouldn't take it, when it gave a reason), or nobody can say yet: a connection was lost, an EVM broadcast is uncertain, or the person closed the window or your `timeoutMs` passed with the transaction on its way. `hash` names it: look it up before you ask again. |
+| `bad_request` | A malformed request that never reached a review: the wrong shape, a `ledger` that isn't `"xrpl"` or `"xahau"`, a Xahau request with no `network`, a `network` option that isn't `"mainnet"` or `"testnet"`, something the browser can't copy into the window (a function, a framework's reactive proxy), a `walletUrl` that isn't https, or a call made where there is no page (server-side rendering) or from a page with no address of its own (a sandboxed frame, a file opened from disk). |
+| `timeout` | Your `timeoutMs` passed before anyone approved, or your page's COOP header cut it off from the window. The message says which, and whether anything can still happen in that window. See [When it doesn't work](#when-it-doesnt-work). |
 | `busy` | This client already has a request in flight. One at a time per instance. |
-| `popup_blocked` | The browser blocked the window: the call didn't start in a click handler. |
+| `popup_blocked` | The browser blocked the window: the call didn't start in a click handler, pop-ups are off for your site, or your page is open inside another app (X, Telegram, Discord), whose browser opens no windows. |
 | `malformed` | `SignInError`, from `verifySignIn`: what was sent isn't a Clasp sign-in (a field is missing, the wrong shape, or not an ed25519 key). |
 | `origin_mismatch` | `SignInError`: the proof was made for another site, so its origin is not one of the origins you allowed. |
 | `bad_signature` | `SignInError`: the signature doesn't match. It was forged, tampered with, or made for another challenge. |

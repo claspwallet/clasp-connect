@@ -53,7 +53,11 @@ export type ClaspError = {
    * Look it up before asking again: an unconfirmed transaction may still apply.
    */
   hash?: string;
-  /** `sign_and_submit` `tx_failed` only: the ledger's result code, e.g. `tecUNFUNDED_PAYMENT`. */
+  /**
+   * `sign_and_submit` only: the ledger's own code, e.g. `tecUNFUNDED_PAYMENT`. On `tx_failed` it is
+   * the result; on `not_confirmed` it is what the server said about a transaction it would not take
+   * before its time ran out (`terNO_RIPPLE`).
+   */
   engineResult?: string;
 };
 
@@ -198,8 +202,21 @@ export type ClaspResponse =
     }
   | { clasp: "response"; v: 1; id: string; ok: false; error: ClaspError };
 
+/**
+ * The site stopped waiting for a request (the SDK's deadline passed). The window answers for the
+ * last time: `timeout` when nothing was signed, and then it can't be approved any more, or
+ * `not_confirmed` with the hash when the transaction is already on its way. Without it a window
+ * left open could still be approved minutes later, for a site that had already told its visitor
+ * to try again. A wallet that predates it says nothing back.
+ */
+export type ClaspCancel = { clasp: "cancel"; v: typeof CLASP_PROTOCOL_VERSION; id: string };
+
 function isRecord(x: unknown): x is Record<string, unknown> {
   return typeof x === "object" && x !== null && !Array.isArray(x);
+}
+
+export function isClaspCancel(x: unknown): x is ClaspCancel {
+  return isRecord(x) && x.clasp === "cancel" && x.v === 1 && typeof x.id === "string";
 }
 
 export function isClaspReady(x: unknown): x is ClaspReady {

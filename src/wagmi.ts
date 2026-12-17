@@ -123,11 +123,10 @@ export function toProviderError(err: unknown): ClaspProviderError {
           -32002,
           "Another Clasp request is already in flight — finish or close it first.",
         );
+      // The SDK's own words: they tell a missing click, which is the developer's, from pop-ups
+      // that are off and a page open inside another app, which are the person's.
       case "popup_blocked":
-        return new ClaspProviderError(
-          -32002,
-          "The browser blocked the Clasp window. Allow popups for this site, then try again.",
-        );
+        return new ClaspProviderError(-32002, err.message);
       case "tx_failed":
         return new ClaspProviderError(-32003, err.message);
       case "not_confirmed":

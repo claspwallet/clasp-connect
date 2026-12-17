@@ -3,6 +3,82 @@
 What changed in each release of `clasp-connect`. Dates are when the version
 reached npm. The newest release is first.
 
+## 0.7.0 — 2026-12-17
+### Added
+
+- **A request your page has stopped waiting for can't be approved any more.** When
+  `timeoutMs` passes, the SDK tells the Clasp window to drop the request, and the
+  `timeout` says that nothing was signed. If the transaction was already on its
+  way you get `not_confirmed` with its `hash` instead. Before this the window stayed
+  open with a working Approve, and a payment approved there went out while your page
+  was telling its visitor to try again.
+- **`engineResult` on `not_confirmed`.** When the ledger wouldn't take a transaction
+  before its time ran out and said why (`terNO_RIPPLE`, `telINSUF_FEE_P`), the code
+  is on the error.
+
+### Fixed
+
+- **A window closed with a transaction already on its way is no longer
+  `user_rejected` on iPhone.** Clasp now answers `not_confirmed` with the
+  transaction's `hash` when its window is closed between the signature and the
+  ledger's word. Desktop browsers deliver that to every SDK version; Safari on
+  iPhone delivers it without naming the window it came from, and the SDK dropped
+  it. It is accepted now from the wallet's origin, for the request it answers.
+- **`ClaspError.hash` is also set for a failed `evmSignAndSubmit`** when Clasp
+  knows it. A hash that starts with `0x` used to be left out.
+- **`timeoutMs: Infinity` waits as long as it takes.** It ended the wait at once, as
+  did any number above about 25 days. A value that isn't a length of time (0, a
+  negative number, `NaN`) is the default, five minutes.
+- **A page with no address of its own is told so at once** (a sandboxed frame, a file
+  opened from disk) instead of after five minutes of silence.
+- **`verifySignIn` refuses a challenge that begins with a number and a colon**
+  (`"8080:…"`), with a `TypeError`: the signed text could also be read as a sign-in to
+  that port of your site.
+- The sign-in samples asked for a challenge that expired after five minutes and
+  reused one that had been spent. They keep it for an hour and ask for another
+  after a failed sign-in.
+
+### Changed
+
+- **The Clasp window opens over the middle of your page**, a little above centre,
+  instead of wherever the browser last put a window, and comes to the front when a
+  follow-up request reuses it.
+- **`popup_blocked` tells your visitor what to do** when there was a click: allow
+  pop-ups for your site, or open the page in Safari or Chrome when it is inside
+  another app. A call with no click behind it still says that to you. wagmi shows the
+  same words.
+
+### Changed in the wallet, for every version
+
+- **"It did NOT go through" is said only when the ledger has proved it.** A payment
+  that validated while a phone had the Clasp window asleep could be reported as
+  failed and safe to retry. Clasp now asks the ledger before it says so, and goes on
+  asking through a dropped connection.
+- **A payment whose connection dies as it leaves is sent again**, the same signed
+  transaction, so it can't pay twice. It used to run out a minute later.
+- **On a slow connection the network fee still appears when it arrives.** It was
+  dropped after five seconds, and cost the person a second touch.
+- **A sequence number that is already used fails at once** (`tx_failed`,
+  `tefPAST_SEQ`) instead of after a minute, and a `LastLedgerSequence` that passed
+  while the person was reading is refused (`unsupported_tx`) before anything is signed.
+- **The network fee is right for every type from the start.** An `AMMCreate`, an
+  `AccountDelete` or an `EscrowFinish` with a fulfillment showed an ordinary fee and
+  asked for a second touch.
+- **A wallet with no XRP in it yet is told that**, and can approve in the same window
+  once it has some. It used to be told to check its connection.
+- **A field the signature would leave out is refused** (`unsupported_tx`), with the
+  right spelling when there is one: a payment with `destinationTag` in lower case
+  used to be signed without its tag.
+- A payment may write its amount as `DeliverMax`, a transaction on a ticket no longer
+  needs `Sequence: 0` written out, and an X-address shows the tag packed inside it.
+- **Xahau:** hooks with separate masks for what an account sends and what reaches it
+  (`HookOnOutgoing`, `HookOnIncoming`) are put in words, and a request Xahau can't
+  take as written is refused before the touch, in Xahau's own words.
+- **The Clasp window closes itself after a success**, two and a half seconds later
+  (eight after an XRPL EVM transaction). It used to stay open for a minute.
+  A follow-up request fired without a click still reuses the window if it comes
+  before that.
+
 ## 0.6.1 — 2026-12-07
 ### Fixed
 

@@ -169,6 +169,21 @@ describe("challenge", () => {
   });
 });
 
+describe("a challenge that reads like a port", () => {
+  it("is refused: a proof for another port of the site would be the same signed text", async () => {
+    // The text is `<origin>:<challenge>`. A visitor who signed in at :8080 with "x"…
+    const w = wallet();
+    const elsewhere = signIn(w, `${ORIGIN}:8080`, "x");
+    // …must never be signed in here, whatever challenge this server thought it had issued.
+    const e = await failure(check(elsewhere, { challenge: "8080:x" }));
+    expect(e).toBeInstanceOf(TypeError);
+    expect((e as Error).message).toMatch(/can't begin with a number and a colon/);
+    // A time in front is longer than any port, so it is as good as any other text.
+    const stamped = "1765900800000:abc";
+    expect((await check(signIn(w, ORIGIN, stamped), { challenge: stamped })).address).toBe(w.address);
+  });
+});
+
 describe("the signature", () => {
   it("refuses a tampered one", async () => {
     const w = wallet();

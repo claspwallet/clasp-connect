@@ -1,6 +1,6 @@
 {
   "name": "clasp-connect",
-  "version": "0.6.1",
+  "version": "0.7.0",
   "description": "Dapp SDK for the Clasp wallet: sign in, sign and send on the XRP Ledger, Xahau and XRPL EVM, a server-side sign-in check, a React button, and a wagmi connector. Zero runtime dependencies.",
   "type": "module",
   "license": "MIT",

@@ -83,6 +83,55 @@ describe("popup blocked", () => {
     await vi.advanceTimersByTimeAsync(300);
     await settled;
   });
+
+  it("a built-in browser that throws where others answer null is the same block", async () => {
+    const sdk = new ClaspConnect({ walletUrl: WALLET });
+    fakeWin.open.mockImplementationOnce(() => {
+      throw new Error("not supported in this web view");
+    });
+    await expect(sdk.connect()).rejects.toMatchObject({ code: "popup_blocked" });
+    expect(listeners.size).toBe(0);
+    await expect(sdk.connect()).rejects.toMatchObject({ code: "popup_blocked" }); // and never "busy"
+  });
+});
+
+describe("what would otherwise be five minutes of silence", () => {
+  it("a page with no address of its own is told so, and no window opens", async () => {
+    Object.assign(fakeWin, { origin: "null" });
+    const sdk = new ClaspConnect({ walletUrl: WALLET });
+    await expect(sdk.connect()).rejects.toMatchObject({
+      code: "bad_request",
+      message: expect.stringContaining("This page has no address of its own"),
+    });
+    expect(fakeWin.open).not.toHaveBeenCalled();
+  });
+
+  it("a failure with nothing in it still ends the wait", async () => {
+    const sdk = new ClaspConnect({ walletUrl: WALLET });
+    const popup = makeFakePopup();
+    fakeWin.open.mockReturnValueOnce(popup);
+    const p = sdk.connect();
+    dispatch({ origin: WALLET, source: popup, data: READY });
+    const { id } = popup.postMessage.mock.calls[0][0] as { id: string };
+    dispatch({ origin: WALLET, source: popup, data: { clasp: "response", v: 1, id, ok: false } });
+    await expect(p).rejects.toMatchObject({ name: "ClaspError", code: "bad_request" });
+  });
+
+  it.each([
+    ["Infinity is as long as it takes", Infinity, 2 ** 31 - 1],
+    ["more than a browser's timer can hold is the most it can", 2 ** 40, 2 ** 31 - 1],
+    ["no length of time is the default", Number.NaN, 300_000],
+    ["zero too", 0, 300_000],
+    ["and a negative one", -5, 300_000],
+  ])("timeoutMs: %s", async (_name, timeoutMs, waits) => {
+    const sdk = new ClaspConnect({ walletUrl: WALLET, timeoutMs });
+    const timers: number[] = [];
+    fakeWin.setTimeout = (_fn, ms) => timers.push(ms);
+    fakeWin.setInterval = () => 0;
+    fakeWin.open.mockReturnValueOnce(makeFakePopup());
+    void sdk.connect().catch(() => {});
+    expect(Math.max(...timers)).toBe(waits);
+  });
 });
 
 describe("handshake", () => {
@@ -242,6 +291,39 @@ describe("handshake", () => {
   });
 });
 
+describe("where the window opens", () => {
+  const place = (over: Record<string, number>) => {
+    Object.assign(fakeWin, over);
+    fakeWin.open.mockReturnValueOnce(null);
+    void new ClaspConnect({ walletUrl: WALLET }).connect().catch(() => {});
+    return fakeWin.open.mock.lastCall?.[2] as string;
+  };
+
+  it("over the middle of the page that asked, a little above centre, on whichever screen that is", () => {
+    expect(place({ screenX: 100, screenY: 40, outerWidth: 1400, outerHeight: 900 })).toBe(
+      "width=420,height=680,popup=yes,left=590,top=128",
+    );
+    // A second screen to the left has negative coordinates, and they are right.
+    expect(place({ screenX: -1600, screenY: 0, outerWidth: 1600, outerHeight: 1000 })).toBe(
+      "width=420,height=680,popup=yes,left=-1010,top=128",
+    );
+    // A page shorter than the window: level with the page's top, never above it.
+    expect(place({ screenX: 0, screenY: 60, outerWidth: 900, outerHeight: 500 })).toContain("top=60");
+  });
+
+  it("wherever the browser likes when there is nothing to centre on (a phone, or no answer)", () => {
+    expect(place({ screenX: 0, screenY: 0, outerWidth: 390, outerHeight: 844 })).toBe("width=420,height=680,popup=yes");
+    expect(place({ screenX: 0, screenY: 0, outerWidth: NaN, outerHeight: 844 })).toBe("width=420,height=680,popup=yes");
+  });
+
+  it("comes to the front, because a follow-up request reuses a window that may be behind the page", () => {
+    const popup = { ...makeFakePopup(), focus: vi.fn() };
+    fakeWin.open.mockReturnValueOnce(popup);
+    void new ClaspConnect({ walletUrl: WALLET }).connect().catch(() => {});
+    expect(popup.focus).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe("failure timers", () => {
   it("a closed popup rejects user_rejected via the 300ms poll", async () => {
     vi.useFakeTimers();
@@ -269,23 +351,65 @@ describe("failure timers", () => {
     await settled;
   });
 
-  /** Ask, let the window answer ready, and let the deadline pass: the error the page gets. */
-  async function timedOut(ask: (sdk: ClaspConnect) => Promise<unknown>) {
+  /**
+   * Ask, let the window answer ready, and let the deadline pass: the error the page gets. `drops` is
+   * what the window says when it is told to drop the request; a wallet that predates that says nothing.
+   */
+  async function timedOut(
+    ask: (sdk: ClaspConnect) => Promise<unknown>,
+    drops?: (id: string) => Record<string, unknown>,
+  ) {
     vi.useFakeTimers();
     const sdk = new ClaspConnect({ walletUrl: WALLET, timeoutMs: 1000 });
     const popup = makeFakePopup();
     fakeWin.open.mockReturnValueOnce(popup);
     const p = ask(sdk);
     dispatch({ origin: WALLET, source: popup, data: READY });
-    const settled = p.then(() => new ClaspError("busy", "resolved"), (e: unknown) => e as ClaspError);
+    const { id } = popup.postMessage.mock.calls[0][0] as { id: string };
+    const settled = p.then((r) => ({ resolved: r }), (e: unknown) => e as ClaspError);
     await vi.advanceTimersByTimeAsync(1000);
-    const err = await settled;
+    // Told at the deadline, about this request, at the wallet's own origin.
+    expect(popup.postMessage.mock.calls.slice(1)).toEqual([[{ clasp: "cancel", v: 1, id }, WALLET]]);
+    if (drops) dispatch({ origin: WALLET, source: popup, data: { clasp: "response", v: 1, id, ...drops(id) } });
+    else await vi.advanceTimersByTimeAsync(1000);
+    const outcome = await settled;
     // The SDK stopped listening and never closed the window.
     expect(listeners.size).toBe(0);
     expect(popup.close).not.toHaveBeenCalled();
-    return err;
+    return outcome as ClaspError & { resolved?: unknown };
   }
   const tx = { TransactionType: "Payment" };
+
+  it("the window says nothing was signed and it can't be now: the page hears that, with no ledger to check", async () => {
+    const message = "Timed out waiting for approval. Nothing was signed, and the Clasp window can't approve this request any more.";
+    const err = await timedOut((sdk) => sdk.signAndSubmit({ tx }), () => ({ ok: false, error: { code: "timeout", message } }));
+    expect(err).toMatchObject({ code: "timeout", message });
+  });
+
+  it("the window says it is already on its way: the page gets the hash, never 'nothing happened'", async () => {
+    const hash = "AB".repeat(32);
+    const err = await timedOut((sdk) => sdk.signAndSubmit({ tx }), () => ({ ok: false, error: { code: "not_confirmed", message: "look up", hash } }));
+    expect(err).toMatchObject({ code: "not_confirmed", hash });
+  });
+
+  it("an approval that crosses the deadline still counts", async () => {
+    const result = { hash: "AB".repeat(32), engineResult: "tesSUCCESS" };
+    expect(await timedOut((sdk) => sdk.signAndSubmit({ tx }), () => ({ ok: true, result }))).toEqual({ resolved: result });
+  });
+
+  it("a window already closed is not asked anything", async () => {
+    vi.useFakeTimers();
+    const sdk = new ClaspConnect({ walletUrl: WALLET, timeoutMs: 250 });
+    const popup = makeFakePopup();
+    fakeWin.open.mockReturnValueOnce(popup);
+    const p = sdk.connect();
+    dispatch({ origin: WALLET, source: popup, data: READY });
+    const settled = expect(p).rejects.toMatchObject({ code: "timeout" });
+    popup.closed = true; // and the deadline passes before the close is noticed
+    await vi.advanceTimersByTimeAsync(250);
+    await settled;
+    expect(popup.postMessage).toHaveBeenCalledTimes(1);
+  });
 
   it.each([
     ["signAndSubmit", (sdk: ClaspConnect) => sdk.signAndSubmit({ tx })],
@@ -460,6 +584,72 @@ describe("a failed signAndSubmit's engine result", () => {
     });
     expect(await p.catch((e: unknown) => e as ClaspError)).toMatchObject({ engineResult: long });
     expect(new ClaspError("tx_failed", "x", { engineResult: `tec${"X".repeat(200)}` }).engineResult).toBeUndefined();
+  });
+});
+
+describe("a window closed with a transaction already on its way", () => {
+  const HASH = "A".repeat(64);
+  const left = (id: string) => ({
+    clasp: "response",
+    v: 1,
+    id,
+    ok: false,
+    error: { code: "not_confirmed", message: "The Clasp window was closed before…", hash: HASH },
+  });
+  function sending() {
+    vi.useFakeTimers();
+    const sdk = new ClaspConnect({ walletUrl: WALLET });
+    const popup = makeFakePopup();
+    fakeWin.open.mockReturnValueOnce(popup);
+    const p = sdk.signAndSubmit({ network: "testnet", tx: { TransactionType: "AccountSet" } as never });
+    const outcome = p.then(() => "ok", (e: ClaspError) => ({ code: e.code, hash: e.hash }));
+    dispatch({ origin: WALLET, source: popup, data: READY });
+    const [envelope] = popup.postMessage.mock.calls[0] as [{ id: string }, string];
+    return { popup, outcome, id: envelope.id };
+  }
+
+  it("is told which transaction, though the message names no window (Safari, Firefox)", async () => {
+    const { popup, outcome, id } = sending();
+    popup.closed = true;
+    await vi.advanceTimersByTimeAsync(310); // seen closed; the message is a moment behind
+    dispatch({ origin: WALLET, source: null, data: left(id) });
+    expect(await outcome).toEqual({ code: "not_confirmed", hash: HASH });
+  });
+
+  it("believes a message without a window only from the wallet, and only for its own request", async () => {
+    const { popup, outcome, id } = sending();
+    popup.closed = true;
+    dispatch({ origin: "https://evil.test", source: null, data: left(id) });
+    dispatch({ origin: WALLET, source: null, data: left("someone-elses") });
+    await vi.advanceTimersByTimeAsync(600);
+    expect(await outcome).toEqual({ code: "user_rejected", hash: undefined });
+  });
+
+  it("a `ready` without a window is nobody's: the request is not sent on it", async () => {
+    vi.useFakeTimers();
+    const sdk = new ClaspConnect({ walletUrl: WALLET });
+    const popup = makeFakePopup();
+    fakeWin.open.mockReturnValueOnce(popup);
+    const p = sdk.connect().catch(() => {});
+    dispatch({ origin: WALLET, source: null, data: READY });
+    expect(popup.postMessage).not.toHaveBeenCalled();
+    popup.closed = true;
+    await vi.advanceTimersByTimeAsync(5_000);
+    await p;
+  });
+
+  it("keeps an XRPL EVM hash, which starts 0x", () => {
+    const hash = `0x${"ab".repeat(32)}`;
+    expect(new ClaspError("not_confirmed", "m", { hash }).hash).toBe(hash);
+    expect(new ClaspError("not_confirmed", "m", { hash: `0x${hash}` }).hash).toBeUndefined();
+  });
+
+  it("another window's message is still no answer", async () => {
+    const { popup, outcome, id } = sending();
+    dispatch({ origin: WALLET, source: makeFakePopup(), data: left(id) });
+    popup.closed = true;
+    await vi.advanceTimersByTimeAsync(600);
+    expect(await outcome).toEqual({ code: "user_rejected", hash: undefined });
   });
 });
 
@@ -935,7 +1125,7 @@ describe("a window that never says ready: this page's own COOP", () => {
     const { popup, outcome } = setup("same-origin");
     dispatch({ origin: WALLET, source: popup, data: READY });
     popup.closed = true;
-    await vi.advanceTimersByTimeAsync(300);
+    await vi.advanceTimersByTimeAsync(600); // seen closed, then a moment for its last message
     expect(await outcome).toMatchObject({ ok: false, e: { code: "user_rejected" } });
     expect(fetchMock).not.toHaveBeenCalled();
   });
@@ -1061,14 +1251,16 @@ describe("popup_blocked", () => {
     expect((e as ClaspError).message).toContain("no await before it");
   });
 
-  it("keeps the old words when there was a click (the blocker is the browser's setting), or when the browser can't say", async () => {
-    const old = "The browser blocked the Clasp window — call from a click handler.";
-    vi.stubGlobal("navigator", { userActivation: { isActive: true, hasBeenActive: true } });
-    expect(await blocked()).toMatchObject({ code: "popup_blocked", message: old });
-    vi.stubGlobal("navigator", {});
-    expect(await blocked()).toMatchObject({ code: "popup_blocked", message: old });
-    vi.stubGlobal("navigator", undefined);
-    expect(await blocked()).toMatchObject({ code: "popup_blocked", message: old });
+  it("says what the person can do when there was a click, or when the browser can't say", async () => {
+    for (const navigator of [{ userActivation: { isActive: true, hasBeenActive: true } }, {}, undefined]) {
+      vi.stubGlobal("navigator", navigator);
+      const e = (await blocked()) as ClaspError;
+      expect(e.code).toBe("popup_blocked");
+      expect(e.message).toContain("Allow pop-ups for this site");
+      // X, Telegram and Discord open links in a browser of their own that opens no windows.
+      expect(e.message).toContain("open inside another app");
+      expect(e.message).not.toMatch(/handler|await/);
+    }
   });
 });
 

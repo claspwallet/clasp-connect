@@ -183,8 +183,8 @@ function allowedOrigins(origin: unknown): string[] {
  *
  * A sign-in that can't be trusted is always a `SignInError`: answer it with "sign-in failed". The
  * other failures are not the visitor's and are not `SignInError`s, on purpose, so don't answer them
- * the same way: a `TypeError` when `origin` isn't a URL (a bug in your server), and a plain `Error`
- * when the runtime has no Ed25519 in WebCrypto.
+ * the same way: a `TypeError` when `origin` isn't a URL or your challenge begins with a number and a
+ * colon (a bug in your server), and a plain `Error` when the runtime has no Ed25519 in WebCrypto.
  */
 export async function verifySignIn(
   result: SignInInput,
@@ -214,6 +214,15 @@ export async function verifySignIn(
     throw new SignInError(
       "malformed",
       "There is no usable challenge to check against. It must be the 1 to 256 printable ASCII characters your server issued, read from your own storage (is the cookie missing, or already used?).",
+    );
+  }
+
+  // The signed text is `<origin>:<challenge>`, and an origin may end in a port: with a challenge of
+  // "8080:x", a proof made for https://example.com:8080 and "x" is the same text as one for
+  // https://example.com. No two sites may share a proof, so a challenge can't begin like a port.
+  if (/^\d{1,5}:/.test(challenge)) {
+    throw new TypeError(
+      "verifySignIn: a challenge can't begin with a number and a colon, which would read as a port of your site's address. Use a random one, such as crypto.randomUUID().",
     );
   }
 
