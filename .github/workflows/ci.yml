@@ -46,9 +46,13 @@ jobs:
         run: npx vitest run src/examples.test.ts
       - name: Both examples' code compiles against the built package
         run: npx vitest run src/docs-compile.test.ts
+      # From the packed package, as a project gets it. Left linked to the folder above, TypeScript follows
+      # the link into the SDK's own development copy of viem, and any day viem releases there are two
+      # versions of it (2026-12-17: one came out two minutes before this ran).
       - name: The React example installs, builds and type-checks
-        working-directory: examples/vite-react
         run: |
-          npm install
+          npm pack --ignore-scripts
+          cd examples/vite-react
+          npm install ../../clasp-connect-*.tgz
           npm run build
           npm run typecheck
